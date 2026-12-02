@@ -1,4 +1,5 @@
-//! Import of Postman Collection files (format v2.0 / v2.1).
+//! Import of Postman Collection files (format v2.0 / v2.1), and export of a
+//! folder as a v2.1 collection (`export`).
 //!
 //! The collection becomes one folder (named after it) and Postman folders
 //! become subfolders, keeping their nesting and order.
@@ -19,6 +20,90 @@ pub struct Imported {
     pub requests: usize,
     /// Things that could not be carried over exactly.
     pub warnings: Vec<String>,
+}
+
+const SCHEMA: &str = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
+
+/// A folder (with its subfolders) as a Postman v2.1 collection named after
+/// it. Values are written exactly as typed, so `{{token}}` stays a Postman
+/// variable reference. Disabled headers and params are kept as disabled.
+pub fn export(folder: &Folder) -> String {
+    let doc = serde_json::json!({
+        "info": { "name": folder.name, "schema": SCHEMA },
+        "item": export_items(folder),
+    });
+    serde_json::to_string_pretty(&doc).unwrap_or_default()
+}
+
+fn export_items(folder: &Folder) -> Vec<Value> {
+    let folders = folder.folders.iter().map(|f| {
+        serde_json::json!({ "name": f.name, "item": export_items(f) })
+    });
+    let requests = folder.requests.iter().map(|r| {
+        let kv = |list: &[KeyValue]| -> Vec<Value> {
+            list.iter()
+                .filter(|kv| !kv.is_blank())
+                .map(|kv| {
+                    let mut o = serde_json::json!({ "key": kv.key, "value": kv.value });
+                    if !kv.enabled {
+                        o["disabled"] = Value::Bool(true);
+                    }
+                    o
+                })
+                .collect()
+        };
+        let mut request = serde_json::json!({
+            "method": r.method.as_str(),
+            "header": kv(&r.headers),
+            "url": export_url(&r.url, kv(&r.params)),
+        });
+        let language = match r.body_kind {
+            BodyKind::None => None,
+            BodyKind::Json => Some("json"),
+            BodyKind::Text => Some("text"),
+        };
+        if let Some(language) = language.filter(|_| !r.body.is_empty()) {
+            request["body"] = serde_json::json!({
+                "mode": "raw",
+                "raw": r.body,
+                "options": { "raw": { "language": language } },
+            });
+        }
+        serde_json::json!({ "name": r.name, "request": request })
+    });
+    folders.chain(requests).collect()
+}
+
+/// Postman's URL object: the raw text plus its parts (Postman shows the
+/// parts; other tools read `raw`).
+fn export_url(raw: &str, query: Vec<Value>) -> Value {
+    let base = raw.split(['?', '#']).next().unwrap_or("");
+    let (protocol, rest) = match base.split_once("://") {
+        Some((p, rest)) => (Some(p), rest),
+        None => (None, base),
+    };
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h, Some(p)),
+        _ => (authority, None),
+    };
+    let mut url = serde_json::json!({ "raw": raw });
+    if let Some(p) = protocol {
+        url["protocol"] = p.into();
+    }
+    if !host.is_empty() {
+        url["host"] = host.split('.').collect::<Vec<_>>().into();
+    }
+    if let Some(p) = port {
+        url["port"] = p.into();
+    }
+    if !path.is_empty() {
+        url["path"] = path.split('/').collect::<Vec<_>>().into();
+    }
+    if !query.is_empty() {
+        url["query"] = query.into();
+    }
+    url
 }
 
 /// Parse a Postman collection and build Kolibri folders, taking ids from `store`.
@@ -534,6 +619,63 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), n, "ids must be unique");
+    }
+
+    #[test]
+    fn export_round_trips_through_import() {
+        let mut store = Store::default();
+        let mut get = Request {
+            name: "List".into(),
+            url: "https://api.test:8443/v1/users?page=2".into(),
+            headers: vec![KeyValue::new("Authorization", "Bearer {{token}}")],
+            ..Default::default()
+        };
+        model::params_from_url(&mut get);
+        get.params.push(KeyValue { enabled: false, key: "debug".into(), value: "1".into() });
+        get.headers.push(KeyValue { enabled: false, key: "X-Off".into(), value: "y".into() });
+        let post = Request {
+            name: "Create".into(),
+            method: Method::POST,
+            url: "api.test/users".into(),
+            body_kind: BodyKind::Json,
+            body: "{\n    \"name\": \"{{name}}\"\n}".into(),
+            ..Default::default()
+        };
+        let note = Request {
+            name: "Note".into(),
+            method: Method::PUT,
+            url: "https://api.test/note".into(),
+            body_kind: BodyKind::Text,
+            body: "plain text".into(),
+            ..Default::default()
+        };
+        let folder = Folder {
+            name: "My API".into(),
+            requests: vec![get],
+            folders: vec![Folder { name: "Writes".into(), requests: vec![post, note], ..Default::default() }],
+            ..Default::default()
+        };
+
+        let json = export(&folder);
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["info"]["schema"], SCHEMA);
+        assert_eq!(v["item"][0]["name"], "Writes");
+        let url = &v["item"][1]["request"]["url"];
+        assert_eq!(url["host"], serde_json::json!(["api", "test"]));
+        assert_eq!(url["port"], "8443");
+        assert_eq!(url["path"], serde_json::json!(["v1", "users"]));
+
+        let back = import(&json, &mut store).unwrap();
+        assert!(back.warnings.is_empty(), "{:?}", back.warnings);
+        assert_eq!(back.folder.name, "My API");
+        let strip = |r: &Request| (r.name.clone(), r.method, r.url.clone(), r.params.clone(), r.headers.clone(), r.body_kind, r.body.clone());
+        assert_eq!(strip(&back.folder.requests[0]), strip(&folder.requests[0]));
+        let (a, b) = (&back.folder.folders[0], &folder.folders[0]);
+        assert_eq!(a.name, "Writes");
+        for (x, y) in a.requests.iter().zip(&b.requests) {
+            assert_eq!(strip(x), strip(y));
+        }
+        assert_eq!(a.requests.len(), 2);
     }
 
     #[test]

@@ -25,6 +25,8 @@ pub enum Icon {
     Import,
     /// Two chevrons pointing at a line between them.
     CollapseAll,
+    /// Tray with an up arrow.
+    Export,
     /// Two chevrons pointing away from a line between them.
     ExpandAll,
     ChevronUp,
@@ -100,6 +102,11 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(2.5, 9.5), (2.5, 13.0), (13.5, 13.0), (13.5, 9.5)]);
             line(&[(8.0, 2.5), (8.0, 10.0)]);
             line(&[(5.0, 7.2), (8.0, 10.2), (11.0, 7.2)]);
+        }
+        Icon::Export => {
+            line(&[(2.5, 9.5), (2.5, 13.0), (13.5, 13.0), (13.5, 9.5)]);
+            line(&[(8.0, 2.8), (8.0, 10.0)]);
+            line(&[(5.0, 5.8), (8.0, 2.8), (11.0, 5.8)]);
         }
         Icon::CollapseAll => {
             line(&[(5.0, 2.0), (8.0, 4.8), (11.0, 2.0)]);

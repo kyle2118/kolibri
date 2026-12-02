@@ -159,6 +159,8 @@ enum Action {
     NewFolder(Option<u64>),
     CollapseAll,
     ImportPostman,
+    /// Save a folder as a Postman collection file.
+    ExportFolder(u64),
     Duplicate(u64),
     /// Put the request on the clipboard as a curl command.
     CopyCurl(u64),
@@ -400,6 +402,29 @@ impl App {
         self.apply_import(result);
     }
 
+    fn export_folder(&mut self, fid: u64) {
+        let Some(folder) = self.store.folder(fid) else { return };
+        let safe: String = folder
+            .name
+            .chars()
+            .map(|c| if c.is_alphanumeric() || " -_.".contains(c) { c } else { '_' })
+            .collect();
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Export folder")
+            .add_filter("Postman collection", &["json"])
+            .set_file_name(format!("{}.postman_collection.json", safe.trim()))
+            .save_file()
+        else {
+            return;
+        };
+        let n = folder.count_requests();
+        let msg = match std::fs::write(&path, postman::export(folder)) {
+            Ok(()) => format!("Exported {n} request{}", if n == 1 { "" } else { "s" }),
+            Err(e) => format!("Could not export: {e}"),
+        };
+        self.toast = Some((msg, Instant::now()));
+    }
+
     fn apply_import(&mut self, result: Result<postman::Imported, String>) {
         match result {
             Ok(imported) => {
@@ -564,6 +589,7 @@ impl App {
                 self.touch();
             }
             Action::ImportPostman => self.import_postman(),
+            Action::ExportFolder(fid) => self.export_folder(fid),
             Action::NewRequest(fid) => {
                 let id = self.store.new_id();
                 let Some(f) = self.store.folder_mut(fid) else {
@@ -827,23 +853,18 @@ impl App {
             });
         });
         ui.add_space(space::MD);
-        ui.horizontal(|ui| {
-            ui.set_height(size::CONTROL_SM);
-            ui.add_space(space::SM);
-            kit::overline(ui, "Collections");
-            if !self.store.folders.is_empty() {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if kit::icon_button(ui, Icon::CollapseAll, "Collapse all folders").clicked() {
-                        out.actions.push(Action::CollapseAll);
-                    }
-                });
-            }
-        });
-        ui.add_space(space::XS);
         if self.store.folders.is_empty() {
             self.search.clear();
         } else {
-            self.search_field(ui);
+            // Search, with "collapse all" to its right.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                let w = ui.available_width() - size::CONTROL_SM - space::XS;
+                ui.allocate_ui(vec2(w, size::CONTROL), |ui| self.search_field(ui));
+                if kit::icon_button(ui, Icon::CollapseAll, "Collapse all folders").clicked() {
+                    out.actions.push(Action::CollapseAll);
+                }
+            });
             ui.add_space(space::SM);
         }
 
@@ -868,7 +889,7 @@ impl App {
                     kit::empty_state(
                         ui,
                         Icon::Folder,
-                        "No collections",
+                        "No folders",
                         "Create a folder to organize requests.",
                         &[],
                     );
@@ -1045,6 +1066,10 @@ impl App {
                 }
                 if kit::menu_item(ui, Some(Icon::Pencil), "Rename", false).clicked() {
                     out.actions.push(Action::StartRename(Item::Folder(fid)));
+                    ui.close();
+                }
+                if kit::menu_item(ui, Some(Icon::Export), "Export folder", false).clicked() {
+                    out.actions.push(Action::ExportFolder(fid));
                     ui.close();
                 }
                 kit::menu_separator(ui);

@@ -10,6 +10,8 @@ exactly as you typed it (`{{token}}` goes out as the literal text `{{token}}`).
   - Drag folders to reorder them; drag requests to reorder or move them to another folder
   - Double-click (or right-click → Rename, or F2) to rename a folder or request
   - Hover a folder and click **+** to add a request; right-click for Duplicate / Delete
+  - Right-click a folder → **Export folder** saves it (with subfolders) as a Postman
+    Collection v2.1 file, which Kolibri, Postman, Insomnia and Bruno can import
 - **Request editor**: method, URL, Send (Enter in the URL bar or Ctrl/Cmd+Enter),
   Params / Headers / Body tabs. Params and the URL query stay in sync.
 - **cURL import**: paste a `curl ...` command into the URL bar to fill in method, URL,
@@ -82,7 +84,7 @@ rustls with the OS certificate store).
 Colors, fonts and sizes live only in `src/theme.rs`; screens use semantic names
 (`bg_surface`, `text_muted`, `accent`, `space::MD`, `size::CONTROL`, ...) and the
 components in `src/kit.rs`. Kolibri starts in dark mode; the sun/moon button above
-Send switches themes, and the choice is saved with your collections.
+Send switches themes, and the choice is saved with your folders and requests.
 
 ## Visual QA
 

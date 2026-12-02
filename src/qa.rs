@@ -1,7 +1,7 @@
 //! Visual QA tour (development only, `--features qa`).
 //!
 //! `KOLIBRI_SHOTS=<dir> cargo run --features qa` starts a local mock API,
-//! loads a demo collection (the user's data file is never touched), walks
+//! loads demo folders (the user's data file is never touched), walks
 //! through every major screen in dark and light themes and at several window
 //! sizes, saves a PNG screenshot of each, then quits.
 
@@ -670,7 +670,7 @@ fn steps() -> Vec<Step> {
             click: None,
         },
         Step {
-            name: "32-empty-collection",
+            name: "32-no-folders",
             size: BIG,
             light: false,
             setup: |a, _| {

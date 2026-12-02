@@ -471,7 +471,7 @@ pub fn data_path() -> PathBuf {
     base.join("kolibri").join("collections.json")
 }
 
-/// Load the store. A missing file gives a starter collection; an unreadable
+/// Load the store. A missing file gives a starter folder; an unreadable
 /// one is moved aside (never silently overwritten) and a fresh store is used.
 pub fn load(path: &Path) -> (Store, Option<String>) {
     match std::fs::read(path) {

@@ -657,11 +657,23 @@ fn steps() -> Vec<Step> {
             click: None,
         },
         Step {
-            name: "31-empty-collection",
+            name: "31-curl-imported",
+            size: BIG,
+            light: true,
+            setup: |a, _| {
+                a.search.clear();
+                select(a, "Update user");
+                a.curl_ok = Some("Set the method (PUT), URL, 2 headers and a body.".into())
+            },
+            ready: always,
+            click: None,
+        },
+        Step {
+            name: "32-empty-collection",
             size: BIG,
             light: false,
             setup: |a, _| {
-                a.search.clear();
+                a.curl_ok = None;
                 a.store.folders.clear();
                 a.store.drafts.clear();
                 a.store.tabs.clear();

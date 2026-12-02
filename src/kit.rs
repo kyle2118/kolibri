@@ -233,12 +233,18 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 .map(|i| on(c2, r2, a2 + i as f32 * step))
                 .filter(|q| q.distance(c1) < r1)
                 .collect();
-            if let (Some(last), Some(first), Some(end)) = (outer.last(), inner.first(), inner.last()) {
+            if let (Some(last), Some(first), Some(end)) =
+                (outer.last(), inner.first(), inner.last())
+            {
                 if last.distance(*first) > last.distance(*end) {
                     inner.reverse();
                 }
             }
-            let pts: Vec<Pos2> = outer.into_iter().chain(inner).map(|q| pt(q.x, q.y)).collect();
+            let pts: Vec<Pos2> = outer
+                .into_iter()
+                .chain(inner)
+                .map(|q| pt(q.x, q.y))
+                .collect();
             p.add(Shape::closed_line(pts, st));
         }
         Icon::Sun => {
@@ -246,7 +252,10 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             for i in 0..8 {
                 let a = i as f32 * std::f32::consts::FRAC_PI_4;
                 let (dx, dy) = (a.cos(), a.sin());
-                line(&[(8.0 + 4.6 * dx, 8.0 + 4.6 * dy), (8.0 + 6.2 * dx, 8.0 + 6.2 * dy)]);
+                line(&[
+                    (8.0 + 4.6 * dx, 8.0 + 4.6 * dy),
+                    (8.0 + 6.2 * dx, 8.0 + 6.2 * dy),
+                ]);
             }
         }
         Icon::Stop => {

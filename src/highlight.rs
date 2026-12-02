@@ -1,6 +1,8 @@
 //! Tiny, tolerant JSON syntax highlighter producing an egui LayoutJob.
 
-use eframe::egui::{text::ByteIndex, text::LayoutJob, text::LayoutSection, Color32, FontId, TextFormat};
+use eframe::egui::{
+    text::ByteIndex, text::LayoutJob, text::LayoutSection, Color32, FontId, TextFormat,
+};
 
 struct Palette {
     key: Color32,
@@ -26,7 +28,10 @@ fn palette(dark: bool) -> Palette {
 
 pub fn json_job(text: &str, font: FontId, dark: bool, highlight: bool) -> LayoutJob {
     let p = palette(dark);
-    let mut job = LayoutJob { text: text.to_owned(), ..Default::default() };
+    let mut job = LayoutJob {
+        text: text.to_owned(),
+        ..Default::default()
+    };
     let mut push = |range: std::ops::Range<usize>, color: Color32| {
         if range.is_empty() {
             return;
@@ -40,7 +45,11 @@ pub fn json_job(text: &str, font: FontId, dark: bool, highlight: bool) -> Layout
         job.sections.push(LayoutSection {
             leading_space: 0.0,
             byte_range: ByteIndex(range.start)..ByteIndex(range.end),
-            format: TextFormat { font_id: font.clone(), color, ..Default::default() },
+            format: TextFormat {
+                font_id: font.clone(),
+                color,
+                ..Default::default()
+            },
         });
     };
     if !highlight {
@@ -63,12 +72,17 @@ pub fn json_job(text: &str, font: FontId, dark: bool, highlight: bool) -> Layout
                 while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
                     j += 1;
                 }
-                let color = if j < b.len() && b[j] == b':' { p.key } else { p.string };
+                let color = if j < b.len() && b[j] == b':' {
+                    p.key
+                } else {
+                    p.string
+                };
                 push(start..i, color);
             }
             b'-' | b'0'..=b'9' => {
                 i += 1;
-                while i < b.len() && matches!(b[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
+                while i < b.len() && matches!(b[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+                {
                     i += 1;
                 }
                 push(start..i, p.number);
@@ -82,7 +96,11 @@ pub fn json_job(text: &str, font: FontId, dark: bool, highlight: bool) -> Layout
                     i += 1;
                 }
                 let w = &text[start..i];
-                let color = if matches!(w, "true" | "false" | "null") { p.keyword } else { p.plain };
+                let color = if matches!(w, "true" | "false" | "null") {
+                    p.keyword
+                } else {
+                    p.plain
+                };
                 push(start..i, color);
             }
             _ => {

@@ -1,8 +1,8 @@
 //! A deliberately simple load tester: N workers send the same request
 //! (exactly as typed) either a fixed number of times or for a fixed duration.
 
-use eframe::egui;
 use crate::http::{new_agent, send_raw, Prepared};
+use eframe::egui;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,7 +24,12 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { mode: Mode::Count, total: 100, seconds: 10, concurrency: 10 }
+        Self {
+            mode: Mode::Count,
+            total: 100,
+            seconds: 10,
+            concurrency: 10,
+        }
     }
 }
 
@@ -124,7 +129,12 @@ impl Run {
                 ctx.request_repaint();
             });
         }
-        Self { config, started, ended: Mutex::new(None), shared }
+        Self {
+            config,
+            started,
+            ended: Mutex::new(None),
+            shared,
+        }
     }
 
     pub fn stop(&self) {
@@ -162,7 +172,11 @@ impl Run {
             let i = ((p / 100.0) * (lat.len() as f64 - 1.0)).round() as usize;
             us(lat[i.min(lat.len() - 1)])
         };
-        let avg = if lat.is_empty() { Duration::ZERO } else { us(lat.iter().sum::<u64>() / lat.len() as u64) };
+        let avg = if lat.is_empty() {
+            Duration::ZERO
+        } else {
+            us(lat.iter().sum::<u64>() / lat.len() as u64)
+        };
         let done = completed + failed;
         let progress = match self.config.mode {
             Mode::Count => done as f32 / self.config.total.max(1) as f32,
@@ -172,7 +186,11 @@ impl Run {
             completed,
             failed,
             elapsed,
-            rps: if elapsed.as_secs_f64() > 0.0 { done as f64 / elapsed.as_secs_f64() } else { 0.0 },
+            rps: if elapsed.as_secs_f64() > 0.0 {
+                done as f64 / elapsed.as_secs_f64()
+            } else {
+                0.0
+            },
             bytes,
             min: lat.first().map(|v| us(*v)).unwrap_or_default(),
             avg,

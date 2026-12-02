@@ -41,7 +41,11 @@ pub fn new_agent(pool: usize) -> ureq::Agent {
 }
 
 fn needs_escape(b: u8) -> bool {
-    !(b.is_ascii_graphic()) || matches!(b, b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}')
+    !(b.is_ascii_graphic())
+        || matches!(
+            b,
+            b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}'
+        )
 }
 
 /// Percent-encode only bytes that can't legally appear in a URL.
@@ -72,10 +76,16 @@ pub fn prepare(req: &Request) -> Result<Prepared, String> {
     if raw.is_empty() {
         return Err("Enter a URL".into());
     }
-    let with_scheme = if raw.contains("://") { raw.to_owned() } else { format!("http://{raw}") };
+    let with_scheme = if raw.contains("://") {
+        raw.to_owned()
+    } else {
+        format!("http://{raw}")
+    };
     // Drop the #fragment; it is never sent to servers.
     let no_frag = with_scheme.split('#').next().unwrap_or_default();
-    let uri: http::Uri = escape_illegal(no_frag).parse().map_err(|e| format!("Invalid URL: {e}"))?;
+    let uri: http::Uri = escape_illegal(no_frag)
+        .parse()
+        .map_err(|e| format!("Invalid URL: {e}"))?;
     if uri.host().is_none() {
         return Err("Invalid URL: missing host".into());
     }
@@ -83,7 +93,11 @@ pub fn prepare(req: &Request) -> Result<Prepared, String> {
     let method = http::Method::from_bytes(req.method.as_str().as_bytes()).unwrap();
     let mut headers = Vec::new();
     let mut has_ct = false;
-    for h in req.headers.iter().filter(|h| h.enabled && !h.key.trim().is_empty()) {
+    for h in req
+        .headers
+        .iter()
+        .filter(|h| h.enabled && !h.key.trim().is_empty())
+    {
         let name = http::HeaderName::from_bytes(h.key.trim().as_bytes())
             .map_err(|_| format!("Invalid header name: {:?}", h.key))?;
         let value = http::HeaderValue::from_bytes(h.value.as_bytes())
@@ -97,14 +111,28 @@ pub fn prepare(req: &Request) -> Result<Prepared, String> {
         BodyKind::Json | BodyKind::Text => req.body.as_bytes().to_vec(),
     };
     if !has_ct && !body.is_empty() {
-        let ct = if req.body_kind == BodyKind::Json { "application/json" } else { "text/plain; charset=utf-8" };
-        headers.push((http::header::CONTENT_TYPE, http::HeaderValue::from_static(ct)));
+        let ct = if req.body_kind == BodyKind::Json {
+            "application/json"
+        } else {
+            "text/plain; charset=utf-8"
+        };
+        headers.push((
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static(ct),
+        ));
     }
-    Ok(Prepared { method, uri, headers, body })
+    Ok(Prepared {
+        method,
+        uri,
+        headers,
+        body,
+    })
 }
 
 pub fn build(p: &Prepared) -> Result<http::Request<Vec<u8>>, String> {
-    let mut b = http::Request::builder().method(p.method.clone()).uri(p.uri.clone());
+    let mut b = http::Request::builder()
+        .method(p.method.clone())
+        .uri(p.uri.clone());
     for (k, v) in &p.headers {
         b = b.header(k, v);
     }
@@ -126,7 +154,13 @@ pub fn send_raw(agent: &ureq::Agent, p: &Prepared) -> Result<(u16, usize), Strin
     let req = build(p)?;
     let mut resp = agent.run(req).map_err(error_text)?;
     let status = resp.status().as_u16();
-    let n = resp.body_mut().with_config().limit(MAX_BODY).read_to_vec().map(|v| v.len()).unwrap_or(0);
+    let n = resp
+        .body_mut()
+        .with_config()
+        .limit(MAX_BODY)
+        .read_to_vec()
+        .map(|v| v.len())
+        .unwrap_or(0);
     Ok((status, n))
 }
 
@@ -138,7 +172,12 @@ pub fn send(agent: &ureq::Agent, req: &Request) -> HttpResult {
     let headers: Vec<(String, String)> = resp
         .headers()
         .iter()
-        .map(|(k, v)| (k.as_str().to_owned(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+        .map(|(k, v)| {
+            (
+                k.as_str().to_owned(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
         .collect();
     let bytes = if req.method == Method::HEAD {
         Vec::new()
@@ -190,7 +229,8 @@ fn truncate(mut s: String, max: usize) -> String {
 }
 
 pub fn beautify_json(text: &str) -> Result<String, String> {
-    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("Invalid JSON: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("Invalid JSON: {e}"))?;
     serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
 }
 
@@ -200,7 +240,10 @@ mod tests {
 
     #[test]
     fn escape_only_illegal() {
-        assert_eq!(escape_illegal("http://h/a b?x={{t}}&y=%20"), "http://h/a%20b?x=%7B%7Bt%7D%7D&y=%20");
+        assert_eq!(
+            escape_illegal("http://h/a b?x={{t}}&y=%20"),
+            "http://h/a%20b?x=%7B%7Bt%7D%7D&y=%20"
+        );
         assert_eq!(escape_illegal("http://h/ok?a=1&b=2"), "http://h/ok?a=1&b=2");
     }
 
@@ -214,7 +257,10 @@ mod tests {
     fn headers_sent_verbatim() {
         let r = Request {
             url: "example.com/x".into(),
-            headers: vec![crate::model::KeyValue::new("Authorization", "Bearer {{token}}")],
+            headers: vec![crate::model::KeyValue::new(
+                "Authorization",
+                "Bearer {{token}}",
+            )],
             ..Default::default()
         };
         let p = prepare(&r).unwrap();

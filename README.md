@@ -14,6 +14,8 @@ exactly as you typed it (`{{token}}` goes out as the literal text `{{token}}`).
   Params / Headers / Body tabs. Params and the URL query stay in sync.
 - **cURL import**: paste a `curl ...` command into the URL bar to fill in method, URL,
   params, headers and body (values kept exactly as written; nothing is expanded).
+  The **cURL** chip at the right end of the URL bar explains this on hover and selects the
+  URL when clicked, so the paste replaces it. A confirmation shows what was filled in.
 - **Beautify** formats a JSON body (Ctrl/Cmd+B). Key order and numbers are preserved exactly.
 - **Response**: status, time, size, highlighted body (JSON pretty-printed), headers, Copy.
 - **Load test**: send the current request N times, or for N seconds, with C parallel

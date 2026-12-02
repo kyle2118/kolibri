@@ -3,8 +3,8 @@ use crate::highlight::json_job;
 use crate::http::{self, HttpResult};
 use crate::kit::{self, seg, Icon};
 use crate::loadtest;
-use crate::postman;
 use crate::model::{self, BodyKind, Folder, KeyValue, Method, Request, SearchHits, Store};
+use crate::postman;
 use crate::theme::{self, font, mix, radius, size, space, Palette};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Galley, Id, Key,
@@ -54,8 +54,15 @@ enum DropTarget {
 /// A visible sidebar row, for drag-and-drop hit testing.
 #[derive(Clone, Copy)]
 enum RowRef {
-    Folder { id: u64, parent: Option<u64>, index: usize },
-    Request { folder: u64, index: usize },
+    Folder {
+        id: u64,
+        parent: Option<u64>,
+        index: usize,
+    },
+    Request {
+        folder: u64,
+        index: usize,
+    },
 }
 
 /// Left padding added per nesting level in the sidebar.
@@ -133,6 +140,8 @@ pub struct App {
     confirm_delete: Option<Item>,
     beautify_err: Option<String>,
     curl_err: Option<String>,
+    /// Summary shown after a pasted cURL command filled in the request.
+    curl_ok: Option<String>,
     logo: Option<egui::TextureHandle>,
 
     #[cfg(feature = "qa")]
@@ -143,6 +152,35 @@ pub struct App {
 const SEND_W: f32 = 116.0;
 
 /// Platform-appropriate shortcut label, e.g. "⌘↵" on macOS, "Ctrl+↵" elsewhere.
+/// Width of the "cURL" hint chip inside the URL bar.
+const CURL_CHIP_W: f32 = 62.0;
+
+/// What a pasted curl command filled in, e.g. "POST, 2 headers, 1 param and a JSON body."
+fn curl_summary(req: &Request) -> String {
+    let count = |v: &[KeyValue]| v.iter().filter(|kv| !kv.key.is_empty()).count();
+    let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    let mut parts: Vec<String> = Vec::new();
+    let (h, q) = (count(&req.headers), count(&req.params));
+    if q > 0 {
+        parts.push(plural(q, "param"));
+    }
+    if h > 0 {
+        parts.push(plural(h, "header"));
+    }
+    if !req.body.trim().is_empty() {
+        parts.push("a body".into());
+    }
+    let Some(last) = parts.pop() else {
+        return format!("Set the method ({}) and URL.", req.method.as_str());
+    };
+    let list = if parts.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", parts.join(", "))
+    };
+    format!("Set the method ({}), URL, {list}.", req.method.as_str())
+}
+
 fn shortcut(key: &str) -> String {
     if cfg!(target_os = "macos") {
         format!("⌘{key}")
@@ -195,7 +233,11 @@ impl App {
         theme::install(&cc.egui_ctx);
         let path = model::data_path();
         let (store, notice) = model::load(&path);
-        cc.egui_ctx.set_theme(if store.light_mode { egui::Theme::Light } else { egui::Theme::Dark });
+        cc.egui_ctx.set_theme(if store.light_mode {
+            egui::Theme::Light
+        } else {
+            egui::Theme::Dark
+        });
         #[allow(unused_mut)]
         let mut app = Self::with_store(store, path, notice);
         app.logo = load_logo(&cc.egui_ctx);
@@ -232,6 +274,7 @@ impl App {
             confirm_delete: None,
             beautify_err: None,
             curl_err: None,
+            curl_ok: None,
             logo: None,
             #[cfg(feature = "qa")]
             qa: None,
@@ -284,7 +327,11 @@ impl App {
     /// Switch between dark and light mode and remember the choice.
     fn set_dark(&mut self, ctx: &egui::Context, dark: bool) {
         self.store.light_mode = !dark;
-        ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+        ctx.set_theme(if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
         self.touch();
     }
 
@@ -516,6 +563,7 @@ impl App {
         if self.store.selected != Some(id) {
             self.beautify_err = None;
             self.curl_err = None;
+            self.curl_ok = None;
         }
         self.store.selected = Some(id);
         self.reveal(id);
@@ -533,9 +581,8 @@ impl App {
     /// Close a tab. A draft with content asks first, since closing discards it.
     fn close_tab(&mut self, id: u64) {
         if let Some(d) = self.store.drafts.iter().find(|r| r.id == id) {
-            let blank = d.url.is_empty()
-                && d.body.is_empty()
-                && d.headers.iter().all(KeyValue::is_blank);
+            let blank =
+                d.url.is_empty() && d.body.is_empty() && d.headers.iter().all(KeyValue::is_blank);
             if blank {
                 self.store.drafts.retain(|r| r.id != id);
             } else {
@@ -560,7 +607,11 @@ impl App {
         if let Some(i) = self.store.tabs.iter().position(|t| *t == id) {
             self.store.tabs.remove(i);
             if self.store.selected == Some(id) {
-                let next = self.store.tabs.get(i).or(self.store.tabs.get(i.wrapping_sub(1)));
+                let next = self
+                    .store
+                    .tabs
+                    .get(i)
+                    .or(self.store.tabs.get(i.wrapping_sub(1)));
                 self.store.selected = next.copied();
                 if let Some(next) = self.store.selected {
                     self.reveal(next);
@@ -585,7 +636,10 @@ impl App {
                     index -= 1;
                 }
                 let moved = from_parent != parent || index != from;
-                let list = self.store.children_mut(parent).expect("parent checked above");
+                let list = self
+                    .store
+                    .children_mut(parent)
+                    .expect("parent checked above");
                 list.insert(index.min(list.len()), folder);
                 if moved {
                     self.touch();
@@ -598,7 +652,10 @@ impl App {
                 let Some((_, _, folder)) = self.store.take_folder(id) else {
                     return;
                 };
-                let d = self.store.folder_mut(dest).expect("dest is outside the moved folder");
+                let d = self
+                    .store
+                    .folder_mut(dest)
+                    .expect("dest is outside the moved folder");
                 d.expanded = true;
                 d.folders.push(folder);
                 self.touch();
@@ -779,7 +836,8 @@ impl App {
                 .align(Align2::LEFT_CENTER),
         );
         if !focused {
-            te.clone().on_hover_text(format!("Search requests ({})", shortcut("F")));
+            te.clone()
+                .on_hover_text(format!("Search requests ({})", shortcut("F")));
         }
         if (te.has_focus() || te.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.search.clear();
@@ -818,7 +876,11 @@ impl App {
             return;
         }
         let expanded = folder.expanded || hits.is_some();
-        let row = RowRef::Folder { id: fid, parent, index };
+        let row = RowRef::Folder {
+            id: fid,
+            parent,
+            index,
+        };
 
         let renaming = matches!(&self.rename, Some(r) if r.item == Item::Folder(fid));
         if renaming {
@@ -896,11 +958,13 @@ impl App {
             if hits.is_some_and(|h| !h.requests.contains(&rid)) {
                 continue;
             }
-            let row = RowRef::Request { folder: fid, index: ri };
+            let row = RowRef::Request {
+                folder: fid,
+                index: ri,
+            };
             let renaming = matches!(&self.rename, Some(r) if r.item == Item::Request(rid));
             if renaming {
-                let (rect, c, x) =
-                    rename_row(ui, self.rename.as_mut().unwrap(), 30.0 + indent);
+                let (rect, c, x) = rename_row(ui, self.rename.as_mut().unwrap(), 30.0 + indent);
                 out.commit |= c;
                 out.cancel |= x;
                 out.rows.push((rect, row));
@@ -924,9 +988,8 @@ impl App {
             }
             #[cfg(feature = "qa")]
             if path.as_slice() == [0] && ri == 0 {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(Id::unique("qa_first_request_row"), resp.rect)
-                });
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(Id::unique("qa_first_request_row"), resp.rect));
             }
             if resp.clicked() {
                 out.actions.push(Action::Select(rid));
@@ -1005,7 +1068,10 @@ impl App {
                     // Top edge: place before this folder; rest of the row: nest inside it.
                     if pos.y < rect.top() + rect.height() * 0.3 {
                         line(rect.top() - 1.0, rect.left() + 4.0, rect.right() - 4.0);
-                        target = Some(DropTarget::FolderAt { parent: *parent, index: *index });
+                        target = Some(DropTarget::FolderAt {
+                            parent: *parent,
+                            index: *index,
+                        });
                     } else {
                         into(rect);
                         target = Some(DropTarget::IntoFolder(*id));
@@ -1169,7 +1235,8 @@ impl App {
                 let toggle = kit::theme_toggle(ui, &mut dark);
                 theme_changed = toggle.changed();
                 #[cfg(feature = "qa")]
-                ui.ctx().data_mut(|d| d.insert_temp(Id::unique("qa_theme_toggle"), toggle.rect));
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(Id::unique("qa_theme_toggle"), toggle.rect));
                 if let Some(targets) = &draft_targets {
                     ui.add_space(space::SM);
                     let save = ui.add(kit::Button::primary("Save").icon(Icon::Check).small());
@@ -1224,10 +1291,8 @@ impl App {
                         changed |= name.changed();
                     } else {
                         ui.add(
-                            Label::new(
-                                RichText::new(&req.name).font(font::title()).color(p.text),
-                            )
-                            .truncate(),
+                            Label::new(RichText::new(&req.name).font(font::title()).color(p.text))
+                                .truncate(),
                         );
                     }
                 });
@@ -1353,16 +1418,72 @@ impl App {
                     Ok(imported) => {
                         imported.apply_to(req);
                         self.curl_err = None;
+                        self.curl_ok = Some(curl_summary(req));
                         changed = true;
                     }
-                    Err(e) => self.curl_err = Some(format!("cURL import failed: {e}")),
+                    Err(e) => {
+                        self.curl_err = Some(format!("cURL import failed: {e}"));
+                        self.curl_ok = None;
+                    }
                 }
             }
+            // "cURL" chip at the right end of the bar: tells people they can
+            // paste a curl command here. Clicking it focuses the bar and
+            // selects the URL so the paste replaces it.
+            let chip = Rect::from_min_max(
+                pos2(bar.right() - 6.0 - CURL_CHIP_W, bar.top() + 7.0),
+                pos2(bar.right() - 6.0, bar.bottom() - 7.0),
+            );
+            let chip_resp = ui
+                .interact(chip, ui.scope_id().with("curl_chip"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!(
+                    "Import from cURL: copy a curl command (e.g. from browser dev tools \
+                     → Copy as cURL) and paste it here with {}. Method, URL, params, \
+                     headers and body are filled in.",
+                    shortcut("V")
+                ));
+            let chip_hot = chip_resp.hovered();
+            ui.painter().rect(
+                chip,
+                CornerRadius::same(radius::MD),
+                if chip_hot { p.bg_hover } else { p.bg_surface },
+                Stroke::new(1.0, if chip_hot { p.border_strong } else { p.border }),
+                StrokeKind::Inside,
+            );
+            let chip_color = if chip_hot { p.text } else { p.text_muted };
+            kit::paint_icon(
+                ui.painter(),
+                Rect::from_center_size(pos2(chip.left() + 13.0, chip.center().y), vec2(13.0, 13.0)),
+                Icon::Import,
+                chip_color,
+            );
+            ui.painter().text(
+                pos2(chip.left() + 23.0, chip.center().y),
+                Align2::LEFT_CENTER,
+                "cURL",
+                font::small_medium(),
+                chip_color,
+            );
+            if chip_resp.clicked() {
+                let mut state =
+                    egui::text_edit::TextEditState::load(ui.ctx(), url_id).unwrap_or_default();
+                let all = egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(req.url.chars().count()),
+                );
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), url_id);
+                ui.memory_mut(|m| m.request_focus(url_id));
+            }
+
             let trect = Rect::from_min_max(
                 pos2(mrect.right() + 1.0, bar.top()),
-                pos2(bar.right() - 4.0, bar.bottom()),
+                pos2(chip.left() - 4.0, bar.bottom()),
             );
-            let url = ui.put(
+            // In a child ui so the row's cursor stays after the whole bar
+            // (ui.put would move it back and Send would cover the chip).
+            let url = ui.new_child(egui::UiBuilder::new().max_rect(trect)).put(
                 trect,
                 TextEdit::singleline(&mut req.url)
                     .id(url_id)
@@ -1376,9 +1497,14 @@ impl App {
             if std::mem::take(&mut self.focus_url) {
                 url.request_focus();
             }
+            let url = url.on_hover_text(format!(
+                "Type a URL, or paste a cURL command ({}) to import a whole request",
+                shortcut("V")
+            ));
             if url.changed() {
                 model::params_from_url(req);
                 self.curl_err = None;
+                self.curl_ok = None;
                 changed = true;
             }
             if url.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -1418,6 +1544,9 @@ impl App {
                 "Could not import cURL command",
                 e.trim_start_matches("cURL import failed: "),
             );
+        } else if let Some(msg) = &self.curl_ok {
+            ui.add_space(space::SM);
+            kit::callout(ui, p.success, Icon::Check, "Imported from cURL", msg);
         }
         ui.add_space(space::LG);
 
@@ -1821,8 +1950,12 @@ impl App {
         }
         // Tabs work even while typing.
         let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
-        let (new, close) =
-            ctx.input_mut(|i| (i.consume_shortcut(&cmd(Key::N)), i.consume_shortcut(&cmd(Key::W))));
+        let (new, close) = ctx.input_mut(|i| {
+            (
+                i.consume_shortcut(&cmd(Key::N)),
+                i.consume_shortcut(&cmd(Key::W)),
+            )
+        });
         if new {
             self.apply(Action::NewDraft);
         }
@@ -1871,7 +2004,11 @@ impl App {
         let ctx = ui.ctx().clone();
         #[cfg(feature = "qa")]
         qa::tick(self, &ctx);
-        let want = if self.store.light_mode { egui::Theme::Light } else { egui::Theme::Dark };
+        let want = if self.store.light_mode {
+            egui::Theme::Light
+        } else {
+            egui::Theme::Dark
+        };
         if ctx.theme() != want {
             ctx.set_theme(want);
         }
@@ -2115,14 +2252,32 @@ fn tab(
     const PAD: f32 = 10.0;
     const METHOD_W: f32 = 38.0;
     const CLOSE_W: f32 = 18.0;
-    let name = if req.name.is_empty() { "Untitled" } else { &req.name };
-    let text_w = kit::galley(ui, name, font::body(), p.text).size().x.min(160.0);
+    let name = if req.name.is_empty() {
+        "Untitled"
+    } else {
+        &req.name
+    };
+    let text_w = kit::galley(ui, name, font::body(), p.text)
+        .size()
+        .x
+        .min(160.0);
     let w = PAD + METHOD_W + text_w + 8.0 + CLOSE_W + PAD - 4.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, H), Sense::click());
     let hovered = resp.hovered();
-    let cr = CornerRadius { nw: radius::MD, ne: radius::MD, sw: 0, se: 0 };
+    let cr = CornerRadius {
+        nw: radius::MD,
+        ne: radius::MD,
+        sw: 0,
+        se: 0,
+    };
     if active {
-        ui.painter().rect(rect, cr, p.bg_surface, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        ui.painter().rect(
+            rect,
+            cr,
+            p.bg_surface,
+            Stroke::new(1.0, p.border),
+            StrokeKind::Inside,
+        );
         // Accent along the top, and no line between the tab and the editor.
         ui.painter().hline(
             rect.x_range().shrink(1.0),
@@ -2177,7 +2332,11 @@ fn tab(
         let c = if busy { p.accent } else { p.text_muted };
         ui.painter().circle_filled(close.center(), 3.5, c);
     }
-    let tip = if draft { "Not saved in a folder yet" } else { "" };
+    let tip = if draft {
+        "Not saved in a folder yet"
+    } else {
+        ""
+    };
     let resp = if draft && hovered && !on_close {
         resp.on_hover_text(tip)
     } else {
@@ -2619,7 +2778,9 @@ fn load_test_ui(
     ScrollArea::vertical()
         .id_salt("load_scroll")
         .auto_shrink([false, false])
-        .show(ui, |ui| load_test_body(ui, id, run, cfg, cache, start, stop));
+        .show(ui, |ui| {
+            load_test_body(ui, id, run, cfg, cache, start, stop)
+        });
 }
 
 fn load_test_body(
@@ -2909,6 +3070,14 @@ mod tests {
         assert_eq!(req.method, Method::POST);
         assert_eq!(req.body, "{\"sortBy\":\"default\"}");
         assert_eq!(req.headers.len(), 3);
+        assert_eq!(
+            app.curl_ok.as_deref(),
+            Some("Set the method (POST), URL, 3 headers and a body.")
+        );
+
+        // Editing the URL afterwards hides the confirmation.
+        frame(&ctx, &mut app, vec![egui::Event::Text("x".into())]);
+        assert_eq!(app.curl_ok, None);
     }
 
     #[test]
@@ -2970,7 +3139,10 @@ mod tests {
         let (sub, rid) = (app.store.new_id(), app.store.new_id());
         app.store.folders[0].folders.push(Folder {
             id: sub,
-            requests: vec![Request { id: rid, ..Default::default() }],
+            requests: vec![Request {
+                id: rid,
+                ..Default::default()
+            }],
             ..Default::default()
         });
         let first = app.store.selected.unwrap();
@@ -2984,7 +3156,10 @@ mod tests {
         // Switching tab opens the path to that request and selects it.
         app.apply(Action::Select(first));
         assert!(app.store.folders[0].expanded);
-        assert!(!app.store.folder(sub).unwrap().expanded, "only the needed folders open");
+        assert!(
+            !app.store.folder(sub).unwrap().expanded,
+            "only the needed folders open"
+        );
         assert_eq!(app.store.selected, Some(first));
         app.apply(Action::Select(rid));
         assert!(app.store.folder(sub).unwrap().expanded);

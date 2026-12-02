@@ -33,7 +33,8 @@ impl Imported {
 /// True if `text` looks like a curl command (`curl ` at the start).
 pub fn is_curl(text: &str) -> bool {
     let t = text.trim_start();
-    t.strip_prefix("curl").is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace()))
+    t.strip_prefix("curl")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace()))
 }
 
 /// Split a shell command line into words. Stops at an unquoted `|`, `;`,
@@ -118,7 +119,10 @@ pub fn split_words(input: &str) -> Result<Vec<String>, String> {
 }
 
 /// Body of a `$'...'` string (the opening `$'` is already consumed).
-fn ansi_c_quote(chars: &mut std::iter::Peekable<std::str::Chars>, out: &mut String) -> Result<(), String> {
+fn ansi_c_quote(
+    chars: &mut std::iter::Peekable<std::str::Chars>,
+    out: &mut String,
+) -> Result<(), String> {
     const ERR: &str = "Unterminated $' quote";
     loop {
         let c = chars.next().ok_or(ERR)?;
@@ -329,7 +333,10 @@ pub fn parse(cmd: &str) -> Result<Imported, String> {
                 }
                 "u" => {
                     let creds = if v.contains(':') { v } else { format!("{v}:") };
-                    headers.push(KeyValue::new("Authorization", &format!("Basic {}", base64(creds.as_bytes()))));
+                    headers.push(KeyValue::new(
+                        "Authorization",
+                        &format!("Basic {}", base64(creds.as_bytes())),
+                    ));
                 }
                 "A" => headers.push(KeyValue::new("User-Agent", &v)),
                 "e" => headers.push(KeyValue::new("Referer", &v)),
@@ -381,29 +388,53 @@ pub fn parse(cmd: &str) -> Result<Imported, String> {
         .map(|h| h.value.to_ascii_lowercase());
     let body_kind = if body.is_empty() && !(has_data && !get) {
         BodyKind::None
-    } else if content_type.as_deref().is_some_and(|ct| ct.contains("json")) {
+    } else if content_type
+        .as_deref()
+        .is_some_and(|ct| ct.contains("json"))
+    {
         BodyKind::Json
     } else {
         BodyKind::Text
     };
     // curl sends -d data as a form unless told otherwise.
     if has_data && !get && content_type.is_none() && !ct_removed {
-        headers.push(KeyValue::new("Content-Type", "application/x-www-form-urlencoded"));
+        headers.push(KeyValue::new(
+            "Content-Type",
+            "application/x-www-form-urlencoded",
+        ));
     }
 
-    Ok(Imported { method, url, headers, body_kind, body })
+    Ok(Imported {
+        method,
+        url,
+        headers,
+        body_kind,
+        body,
+    })
 }
 
 fn base64(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -437,7 +468,10 @@ mod tests {
     fn quotes_and_no_substitution() {
         let r = parse(r#"curl 'https://x/a?t={{token}}&b=$HOME' -H "Authorization: Bearer $TOKEN" -H 'X-A: "q"'"#).unwrap();
         assert_eq!(r.url, "https://x/a?t={{token}}&b=$HOME");
-        assert_eq!(r.headers, vec![kv("Authorization", "Bearer $TOKEN"), kv("X-A", "\"q\"")]);
+        assert_eq!(
+            r.headers,
+            vec![kv("Authorization", "Bearer $TOKEN"), kv("X-A", "\"q\"")]
+        );
     }
 
     #[test]
@@ -454,7 +488,10 @@ mod tests {
 
     #[test]
     fn ansi_c_quotes() {
-        let r = parse(r#"curl -d $'{"a":"it\'s\n\x41é"}' -H 'Content-Type: application/json' https://x"#).unwrap();
+        let r = parse(
+            r#"curl -d $'{"a":"it\'s\n\x41é"}' -H 'Content-Type: application/json' https://x"#,
+        )
+        .unwrap();
         assert_eq!(r.body, "{\"a\":\"it's\n\u{41}\u{e9}\"}");
         assert_eq!(r.body_kind, BodyKind::Json);
         assert_eq!(r.method, Method::POST);
@@ -462,7 +499,8 @@ mod tests {
 
     #[test]
     fn line_continuations() {
-        let cmd = "curl -X PUT \\\n  'https://x/y' \\\r\n  -H 'A: 1' \\\n  --data-raw '{\n  \"k\": 1\n}'";
+        let cmd =
+            "curl -X PUT \\\n  'https://x/y' \\\r\n  -H 'A: 1' \\\n  --data-raw '{\n  \"k\": 1\n}'";
         let r = parse(cmd).unwrap();
         assert_eq!(r.method, Method::PUT);
         assert_eq!(r.url, "https://x/y");
@@ -476,7 +514,10 @@ mod tests {
         let r = parse("curl https://x -d a=1 --data b=2 --data-binary 'c=3'").unwrap();
         assert_eq!(r.method, Method::POST);
         assert_eq!(r.body, "a=1&b=2&c=3");
-        assert_eq!(r.headers, vec![kv("Content-Type", "application/x-www-form-urlencoded")]);
+        assert_eq!(
+            r.headers,
+            vec![kv("Content-Type", "application/x-www-form-urlencoded")]
+        );
     }
 
     #[test]
@@ -507,7 +548,8 @@ mod tests {
 
     #[test]
     fn cookies_user_agent_referer_auth() {
-        let r = parse("curl -b 'a=1' -A 'Agent/1' -e https://ref -u user:p@ss -b b=2 https://x").unwrap();
+        let r = parse("curl -b 'a=1' -A 'Agent/1' -e https://ref -u user:p@ss -b b=2 https://x")
+            .unwrap();
         assert_eq!(
             r.headers,
             vec![
@@ -522,7 +564,9 @@ mod tests {
 
     #[test]
     fn ignored_flags_and_combined_shorts() {
-        let r = parse("curl -sSLkiv --compressed --silent --location --insecure -sX POST https://x").unwrap();
+        let r =
+            parse("curl -sSLkiv --compressed --silent --location --insecure -sX POST https://x")
+                .unwrap();
         assert_eq!(r.method, Method::POST);
         assert_eq!(r.url, "https://x");
         assert!(parse("curl --max-time 5 https://x").is_err());
@@ -575,8 +619,15 @@ mod tests {
 
     #[test]
     fn apply_fills_params() {
-        let mut req = Request { id: 7, name: "n".into(), params: vec![KeyValue::new("old", "1")], ..Default::default() };
-        parse("curl 'https://x/a?k={{v}}&z'").unwrap().apply_to(&mut req);
+        let mut req = Request {
+            id: 7,
+            name: "n".into(),
+            params: vec![KeyValue::new("old", "1")],
+            ..Default::default()
+        };
+        parse("curl 'https://x/a?k={{v}}&z'")
+            .unwrap()
+            .apply_to(&mut req);
         assert_eq!(req.id, 7);
         assert_eq!(req.name, "n");
         assert_eq!(req.params, vec![kv("k", "{{v}}"), kv("z", "")]);

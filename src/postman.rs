@@ -32,14 +32,18 @@ pub fn import(json: &str, store: &mut Store) -> Result<Imported, String> {
     };
     let Some(items) = root.get("item").and_then(Value::as_array) else {
         if root.get("requests").is_some() {
-            return Err("This is a Postman v1 collection. Re-export it from Postman as \
+            return Err(
+                "This is a Postman v1 collection. Re-export it from Postman as \
                         Collection v2.1."
-                .into());
+                    .into(),
+            );
         }
         return Err("Not a Postman collection (no \"item\" list found).".into());
     };
 
-    let name = str_at(root, &["info", "name"]).unwrap_or("Imported collection").to_owned();
+    let name = str_at(root, &["info", "name"])
+        .unwrap_or("Imported collection")
+        .to_owned();
     let mut cx = Cx {
         vars: variables(root.get("variable")),
         warnings: Vec::new(),
@@ -53,7 +57,11 @@ pub fn import(json: &str, store: &mut Store) -> Result<Imported, String> {
     }
     // Several requests with the same unsupported feature: say it once.
     cx.warnings.dedup();
-    Ok(Imported { folder, requests: cx.requests, warnings: cx.warnings })
+    Ok(Imported {
+        folder,
+        requests: cx.requests,
+        warnings: cx.warnings,
+    })
 }
 
 struct Cx {
@@ -63,10 +71,23 @@ struct Cx {
 }
 
 impl Cx {
-    fn walk(&mut self, store: &mut Store, name: &str, items: &[Value], auth: Option<&Value>) -> Folder {
-        let mut folder = Folder { id: store.new_id(), name: name.to_owned(), ..Default::default() };
+    fn walk(
+        &mut self,
+        store: &mut Store,
+        name: &str,
+        items: &[Value],
+        auth: Option<&Value>,
+    ) -> Folder {
+        let mut folder = Folder {
+            id: store.new_id(),
+            name: name.to_owned(),
+            ..Default::default()
+        };
         for item in items {
-            let name = item.get("name").and_then(Value::as_str).unwrap_or("Untitled");
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Untitled");
             let own_auth = item.get("auth").filter(|a| !a.is_null());
             let auth = own_auth.or(auth);
             if let Some(children) = item.get("item").and_then(Value::as_array) {
@@ -88,7 +109,11 @@ impl Cx {
     }
 
     fn request(&mut self, id: u64, name: &str, req: &Value, inherited: Option<&Value>) -> Request {
-        let mut r = Request { id, name: name.to_owned(), ..Default::default() };
+        let mut r = Request {
+            id,
+            name: name.to_owned(),
+            ..Default::default()
+        };
 
         // `request` may be just a URL string.
         if let Some(url) = req.as_str() {
@@ -98,10 +123,15 @@ impl Cx {
         }
 
         let method = req.get("method").and_then(Value::as_str).unwrap_or("GET");
-        r.method = match Method::ALL.iter().find(|m| m.as_str().eq_ignore_ascii_case(method)) {
+        r.method = match Method::ALL
+            .iter()
+            .find(|m| m.as_str().eq_ignore_ascii_case(method))
+        {
             Some(&m) => m,
             None => {
-                self.warnings.push(format!("Method {method} is not supported; \"{name}\" uses GET."));
+                self.warnings.push(format!(
+                    "Method {method} is not supported; \"{name}\" uses GET."
+                ));
                 Method::GET
             }
         };
@@ -145,7 +175,11 @@ impl Cx {
         let kind = auth.get("type").and_then(Value::as_str).unwrap_or("noauth");
         let field = |k: &str| self.sub(&auth_field(auth, kind, k));
         let header = |r: &mut Request, key: &str, value: String| {
-            if !r.headers.iter().any(|h| h.enabled && h.key.eq_ignore_ascii_case(key)) {
+            if !r
+                .headers
+                .iter()
+                .any(|h| h.enabled && h.key.eq_ignore_ascii_case(key))
+            {
                 r.headers.push(KeyValue::new(key, &value));
             }
         };
@@ -154,7 +188,11 @@ impl Cx {
             "bearer" => header(r, "Authorization", format!("Bearer {}", field("token"))),
             "basic" => {
                 let creds = format!("{}:{}", field("username"), field("password"));
-                header(r, "Authorization", format!("Basic {}", base64(creds.as_bytes())));
+                header(
+                    r,
+                    "Authorization",
+                    format!("Basic {}", base64(creds.as_bytes())),
+                );
             }
             "apikey" => {
                 let (key, value) = (field("key"), field("value"));
@@ -205,21 +243,23 @@ impl Cx {
                 r.body = self.sub(&serde_json::to_string_pretty(&doc).unwrap_or_default());
                 ensure_content_type(r, "application/json");
             }
-            "file" => self.warnings.push(format!(
-                "File bodies can't be imported (\"{}\").",
-                r.name
-            )),
+            "file" => self
+                .warnings
+                .push(format!("File bodies can't be imported (\"{}\").", r.name)),
             _ => {}
         }
     }
 
     /// urlencoded / form-data bodies become an `a=1&b=2` text body.
     fn form(&mut self, r: &mut Request, fields: Option<&Value>, multipart: bool) {
-        let Some(fields) = fields.and_then(Value::as_array) else { return };
+        let Some(fields) = fields.and_then(Value::as_array) else {
+            return;
+        };
         let mut parts = Vec::new();
         for f in fields.iter().filter(|f| !is_disabled(f)) {
             if f.get("type").and_then(Value::as_str) == Some("file") {
-                self.warnings.push(format!("File form fields were skipped (\"{}\").", r.name));
+                self.warnings
+                    .push(format!("File form fields were skipped (\"{}\").", r.name));
                 continue;
             }
             parts.push(format!(
@@ -244,7 +284,11 @@ impl Cx {
 }
 
 fn ensure_content_type(r: &mut Request, value: &str) {
-    if !r.headers.iter().any(|h| h.key.eq_ignore_ascii_case("content-type")) {
+    if !r
+        .headers
+        .iter()
+        .any(|h| h.key.eq_ignore_ascii_case("content-type"))
+    {
         r.headers.push(KeyValue::new("Content-Type", value));
     }
 }
@@ -268,7 +312,9 @@ fn variables(v: Option<&Value>) -> HashMap<String, String> {
         if is_disabled(var) {
             continue;
         }
-        let Some(key) = var.get("key").and_then(Value::as_str) else { continue };
+        let Some(key) = var.get("key").and_then(Value::as_str) else {
+            continue;
+        };
         let value = match var.get("value") {
             Some(Value::String(s)) => s.clone(),
             Some(Value::Null) | None => continue,
@@ -324,9 +370,11 @@ fn url_text(url: Option<&Value>) -> String {
     }
     let join = |v: Option<&Value>, sep: &str| match v {
         Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(a)) => {
-            a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(sep)
-        }
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(sep),
         _ => String::new(),
     };
     let mut s = String::new();
@@ -366,9 +414,10 @@ fn url_text(url: Option<&Value>) -> String {
 /// v2.0 uses `{"bearer": {"token": "..."}}`.
 fn auth_field(auth: &Value, kind: &str, key: &str) -> String {
     let value = match auth.get(kind) {
-        Some(Value::Array(list)) => {
-            list.iter().find(|e| str_of(e, "key") == key).and_then(|e| e.get("value"))
-        }
+        Some(Value::Array(list)) => list
+            .iter()
+            .find(|e| str_of(e, "key") == key)
+            .and_then(|e| e.get("value")),
         Some(obj @ Value::Object(_)) => obj.get(key),
         _ => None,
     };
@@ -383,7 +432,11 @@ fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
         for i in 0..4 {
             if i <= chunk.len() {
@@ -456,7 +509,10 @@ mod tests {
         assert_eq!(health.url, "https://api.example.com/health?verbose=1");
         assert_eq!(health.params.len(), 2);
         assert!(!health.params[1].enabled);
-        assert_eq!(health.headers[0], KeyValue::new("Authorization", "Bearer secret"));
+        assert_eq!(
+            health.headers[0],
+            KeyValue::new("Authorization", "Bearer secret")
+        );
 
         let create = &root.folders[0].requests[0];
         assert_eq!(create.method, Method::POST);
@@ -466,7 +522,10 @@ mod tests {
 
         let login = &root.folders[0].folders[0].requests[0];
         assert_eq!(login.url, "https://example.com/login");
-        assert_eq!(login.headers[0], KeyValue::new("Authorization", "Basic YTpi"));
+        assert_eq!(
+            login.headers[0],
+            KeyValue::new("Authorization", "Basic YTpi")
+        );
         assert_eq!(login.body, "x=1");
 
         let mut ids = vec![root.id, root.folders[0].id, root.folders[0].folders[0].id];
@@ -482,7 +541,9 @@ mod tests {
         let mut store = Store::default();
         assert!(import("{}", &mut store).is_err());
         assert!(import("not json", &mut store).is_err());
-        assert!(import(r#"{"requests": []}"#, &mut store).unwrap_err().contains("v1"));
+        assert!(import(r#"{"requests": []}"#, &mut store)
+            .unwrap_err()
+            .contains("v1"));
     }
 
     #[test]

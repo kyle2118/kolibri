@@ -55,13 +55,21 @@ pub struct KeyValue {
 
 impl Default for KeyValue {
     fn default() -> Self {
-        Self { enabled: true, key: String::new(), value: String::new() }
+        Self {
+            enabled: true,
+            key: String::new(),
+            value: String::new(),
+        }
     }
 }
 
 impl KeyValue {
     pub fn new(key: &str, value: &str) -> Self {
-        Self { enabled: true, key: key.to_owned(), value: value.to_owned() }
+        Self {
+            enabled: true,
+            key: key.to_owned(),
+            value: value.to_owned(),
+        }
     }
     pub fn is_blank(&self) -> bool {
         self.key.is_empty() && self.value.is_empty()
@@ -115,18 +123,30 @@ impl Default for Folder {
 impl Folder {
     /// Requests in this folder and all its subfolders.
     pub fn count_requests(&self) -> usize {
-        self.requests.len() + self.folders.iter().map(Folder::count_requests).sum::<usize>()
+        self.requests.len()
+            + self
+                .folders
+                .iter()
+                .map(Folder::count_requests)
+                .sum::<usize>()
     }
 
     /// Number of subfolders at any depth.
     pub fn count_folders(&self) -> usize {
-        self.folders.len() + self.folders.iter().map(Folder::count_folders).sum::<usize>()
+        self.folders.len()
+            + self
+                .folders
+                .iter()
+                .map(Folder::count_folders)
+                .sum::<usize>()
     }
 
     /// Ids of all requests in this folder and its subfolders.
     pub fn request_ids(&self) -> Vec<u64> {
         let mut out = Vec::new();
-        walk(std::slice::from_ref(self), &mut |f| out.extend(f.requests.iter().map(|r| r.id)));
+        walk(std::slice::from_ref(self), &mut |f| {
+            out.extend(f.requests.iter().map(|r| r.id))
+        });
         out
     }
 }
@@ -175,7 +195,10 @@ impl Store {
     }
 
     pub fn starter() -> Self {
-        let mut s = Store { version: 1, ..Default::default() };
+        let mut s = Store {
+            version: 1,
+            ..Default::default()
+        };
         let fid = s.new_id();
         let rid = s.new_id();
         s.folders.push(Folder {
@@ -268,12 +291,14 @@ impl Store {
 
     pub fn folder_at(&self, path: &[usize]) -> Option<&Folder> {
         let (first, rest) = path.split_first()?;
-        rest.iter().try_fold(self.folders.get(*first)?, |f, &i| f.folders.get(i))
+        rest.iter()
+            .try_fold(self.folders.get(*first)?, |f, &i| f.folders.get(i))
     }
 
     pub fn folder_at_mut(&mut self, path: &[usize]) -> Option<&mut Folder> {
         let (first, rest) = path.split_first()?;
-        rest.iter().try_fold(self.folders.get_mut(*first)?, |f, &i| f.folders.get_mut(i))
+        rest.iter()
+            .try_fold(self.folders.get_mut(*first)?, |f, &i| f.folders.get_mut(i))
     }
 
     pub fn folder(&self, id: u64) -> Option<&Folder> {
@@ -370,7 +395,10 @@ impl Store {
     /// Open every folder on the way to request `id` (so its row is visible).
     /// Returns true if any folder had to be opened.
     pub fn expand_to_request(&mut self, id: u64) -> bool {
-        let Some(path) = self.locate_request(id).and_then(|(fid, _)| self.folder_path(fid)) else {
+        let Some(path) = self
+            .locate_request(id)
+            .and_then(|(fid, _)| self.folder_path(fid))
+        else {
             return false;
         };
         let mut changed = false;
@@ -466,7 +494,10 @@ pub fn load(path: &Path) -> (Store, Option<String>) {
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Store::starter(), None),
-        Err(e) => (Store::starter(), Some(format!("Could not read {}: {e}", path.display()))),
+        Err(e) => (
+            Store::starter(),
+            Some(format!("Could not read {}: {e}", path.display())),
+        ),
     }
 }
 
@@ -507,15 +538,23 @@ pub fn split_query(url: &str) -> (&str, Vec<(String, String)>) {
 /// disabled params are kept as they were.
 pub fn params_from_url(req: &mut Request) {
     let (_, pairs) = split_query(&req.url);
-    let mut params: Vec<KeyValue> =
-        pairs.iter().map(|(k, v)| KeyValue::new(k, v)).collect();
-    params.extend(req.params.iter().filter(|p| !p.enabled && !p.is_blank()).cloned());
+    let mut params: Vec<KeyValue> = pairs.iter().map(|(k, v)| KeyValue::new(k, v)).collect();
+    params.extend(
+        req.params
+            .iter()
+            .filter(|p| !p.enabled && !p.is_blank())
+            .cloned(),
+    );
     req.params = params;
 }
 
 /// After the params table changed: rewrite the URL query from enabled params.
 pub fn url_from_params(req: &mut Request) {
-    let frag = req.url.find('#').map(|i| req.url[i..].to_owned()).unwrap_or_default();
+    let frag = req
+        .url
+        .find('#')
+        .map(|i| req.url[i..].to_owned())
+        .unwrap_or_default();
     let (base, _) = split_query(&req.url);
     let mut url = base.to_owned();
     let mut first = true;
@@ -538,7 +577,10 @@ mod tests {
 
     #[test]
     fn query_roundtrip_keeps_text_verbatim() {
-        let mut r = Request { url: "http://x/a?token={{abc}}&b=1%202&c".into(), ..Default::default() };
+        let mut r = Request {
+            url: "http://x/a?token={{abc}}&b=1%202&c".into(),
+            ..Default::default()
+        };
         params_from_url(&mut r);
         assert_eq!(r.params[0], KeyValue::new("token", "{{abc}}"));
         assert_eq!(r.params[1], KeyValue::new("b", "1%202"));
@@ -549,9 +591,16 @@ mod tests {
 
     #[test]
     fn disabled_params_survive_url_edits() {
-        let mut r = Request { url: "http://x/?a=1".into(), ..Default::default() };
+        let mut r = Request {
+            url: "http://x/?a=1".into(),
+            ..Default::default()
+        };
         params_from_url(&mut r);
-        r.params.push(KeyValue { enabled: false, key: "off".into(), value: "2".into() });
+        r.params.push(KeyValue {
+            enabled: false,
+            key: "off".into(),
+            value: "2".into(),
+        });
         r.url = "http://x/?a=1&b=3".into();
         params_from_url(&mut r);
         assert_eq!(r.params.len(), 3);
@@ -568,14 +617,24 @@ mod tests {
 
     #[test]
     fn old_files_load_and_nested_lookups_work() {
-        let mut s: Store = serde_json::from_str(
-            r#"{"folders":[{"id":1,"name":"A","requests":[{"id":2}]}]}"#,
-        )
-        .unwrap();
+        let mut s: Store =
+            serde_json::from_str(r#"{"folders":[{"id":1,"name":"A","requests":[{"id":2}]}]}"#)
+                .unwrap();
         assert!(s.folders[0].folders.is_empty());
-        let sub = Folder { id: 3, name: "B".into(), requests: vec![Request { id: 4, ..Default::default() }], ..Default::default() };
+        let sub = Folder {
+            id: 3,
+            name: "B".into(),
+            requests: vec![Request {
+                id: 4,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
         s.folders[0].folders.push(sub);
-        s.folders[0].folders[0].folders.push(Folder { id: 5, ..Default::default() });
+        s.folders[0].folders[0].folders.push(Folder {
+            id: 5,
+            ..Default::default()
+        });
 
         assert_eq!(s.locate_request(4), Some((3, 0)));
         assert_eq!(s.folder_path(5), Some(vec![0, 0, 0]));
@@ -615,7 +674,11 @@ mod tests {
             }],
             ..Default::default()
         });
-        s.folders.push(Folder { id: 5, name: "Other".into(), ..Default::default() });
+        s.folders.push(Folder {
+            id: 5,
+            name: "Other".into(),
+            ..Default::default()
+        });
 
         // By name, case-insensitive; parents stay visible, others don't.
         let h = s.search("ORDERS");
@@ -639,7 +702,11 @@ mod tests {
         let mut s = Store::starter();
         let saved = s.selected.unwrap();
         let fid = s.folders[0].id;
-        s.drafts.push(Request { id: 99, url: "https://x".into(), ..Default::default() });
+        s.drafts.push(Request {
+            id: 99,
+            url: "https://x".into(),
+            ..Default::default()
+        });
         assert!(s.is_draft(99) && s.find_request(99).is_some());
         assert_eq!(s.locate_request(99), None);
 
@@ -661,16 +728,25 @@ mod tests {
             id: 1,
             folders: vec![Folder {
                 id: 2,
-                requests: vec![Request { id: 3, ..Default::default() }],
+                requests: vec![Request {
+                    id: 3,
+                    ..Default::default()
+                }],
                 ..Default::default()
             }],
             ..Default::default()
         });
-        s.folders.push(Folder { id: 4, ..Default::default() });
+        s.folders.push(Folder {
+            id: 4,
+            ..Default::default()
+        });
         s.collapse_all();
         assert!(s.expand_to_request(3));
         assert!(s.folder(1).unwrap().expanded && s.folder(2).unwrap().expanded);
-        assert!(!s.folder(4).unwrap().expanded, "unrelated folders stay closed");
+        assert!(
+            !s.folder(4).unwrap().expanded,
+            "unrelated folders stay closed"
+        );
         assert!(!s.expand_to_request(3), "nothing left to open");
         assert!(!s.expand_to_request(99));
     }
@@ -678,8 +754,14 @@ mod tests {
     #[test]
     fn normalize_fixes_nested_duplicate_ids() {
         let mut s = Store::default();
-        let mut a = Folder { id: 7, ..Default::default() };
-        a.folders.push(Folder { id: 7, ..Default::default() });
+        let mut a = Folder {
+            id: 7,
+            ..Default::default()
+        };
+        a.folders.push(Folder {
+            id: 7,
+            ..Default::default()
+        });
         s.folders.push(a);
         s.normalize();
         assert_ne!(s.folders[0].id, s.folders[0].folders[0].id);
@@ -689,8 +771,14 @@ mod tests {
     #[test]
     fn normalize_fixes_duplicate_ids() {
         let mut s = Store::default();
-        s.folders.push(Folder { id: 5, ..Default::default() });
-        s.folders.push(Folder { id: 5, ..Default::default() });
+        s.folders.push(Folder {
+            id: 5,
+            ..Default::default()
+        });
+        s.folders.push(Folder {
+            id: 5,
+            ..Default::default()
+        });
         s.normalize();
         assert_ne!(s.folders[0].id, s.folders[1].id);
         assert!(s.next_id >= 6);

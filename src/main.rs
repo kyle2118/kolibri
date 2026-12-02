@@ -8,6 +8,7 @@ mod kit;
 mod loadtest;
 mod model;
 mod postman;
+mod viewer;
 mod theme;
 
 /// App icon (window, taskbar and macOS Dock), embedded in the binary.

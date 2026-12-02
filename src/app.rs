@@ -5,13 +5,15 @@ use crate::kit::{self, seg, Icon};
 use crate::loadtest;
 use crate::model::{self, BodyKind, Folder, KeyValue, Method, Request, SearchHits, Store};
 use crate::postman;
+use crate::viewer;
 use crate::theme::{self, font, mix, radius, size, space, Palette};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Galley, Id, Key,
     KeyboardShortcut, Label, Layout, Margin, Modifiers, Rect, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, TextEdit, Ui,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -87,7 +89,57 @@ struct Rename {
 
 struct ResponseView {
     result: HttpResult,
-    galley: Option<(f32, bool, Arc<Galley>)>,
+    body: BodyView,
+}
+
+impl ResponseView {
+    fn new(result: HttpResult) -> Self {
+        Self { result, body: BodyView::default() }
+    }
+}
+
+/// Folding state and layout cache of one response body.
+#[derive(Default)]
+struct BodyView {
+    /// Foldable JSON blocks (computed on first show).
+    folds: Option<Vec<viewer::Fold>>,
+    /// Opening lines of collapsed blocks.
+    collapsed: HashSet<usize>,
+    /// Bumped whenever `collapsed` changes.
+    fold_gen: u64,
+    /// Matches of the find query (query, byte ranges in the body).
+    matches: Option<(String, Vec<Range<usize>>)>,
+    layout: Option<BodyLayout>,
+}
+
+struct BodyLayout {
+    width: f32,
+    dark: bool,
+    fold_gen: u64,
+    query: String,
+    current: Option<usize>,
+    visible: viewer::Visible,
+    galley: Arc<Galley>,
+}
+
+/// Find-in-response state, shared by all responses.
+#[derive(Default)]
+struct Find {
+    query: String,
+    /// Index of the current match.
+    current: usize,
+    /// Scroll the current match into view (and unfold it) next frame.
+    scroll: bool,
+}
+
+/// Stop counting matches after this many.
+const MAX_MATCHES: usize = 10_000;
+
+#[derive(Clone, Copy)]
+enum Mark {
+    Placeholder,
+    Match,
+    Current,
 }
 
 enum Action {
@@ -148,6 +200,7 @@ pub struct App {
     clipboard: Option<String>,
     /// Short message at the bottom of the window ("Copied as cURL") and when it appeared.
     toast: Option<(String, Instant)>,
+    find: Find,
     logo: Option<egui::TextureHandle>,
 
     #[cfg(feature = "qa")]
@@ -320,6 +373,7 @@ impl App {
             curl_ok: None,
             clipboard: None,
             toast: None,
+            find: Find::default(),
             logo: None,
             #[cfg(feature = "qa")]
             qa: None,
@@ -429,10 +483,7 @@ impl App {
             let result = r.unwrap_or_else(|| Err("Request thread stopped unexpectedly".into()));
             self.responses.insert(
                 id,
-                ResponseView {
-                    result,
-                    galley: None,
-                },
+                ResponseView::new(result),
             );
         }
     }
@@ -852,11 +903,29 @@ impl App {
     }
 
     /// Search box above the tree. ⌘F / Ctrl+F focuses it, Esc clears it.
+    /// True when the active request's response body is on screen.
+    fn response_body_shown(&self) -> bool {
+        let Some(id) = self.store.selected else { return false };
+        self.resp_tab == RespTab::Body
+            && !self.inflight.contains_key(&id)
+            && self
+                .responses
+                .get(&id)
+                .is_some_and(|v| v.result.as_ref().is_ok_and(|r| !r.display.is_empty()))
+    }
+
     fn search_field(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui);
         let id = Id::unique("kolibri-sidebar-search");
-        if ui.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F)))
-        {
+        // ⌘⇧F always searches requests; ⌘F does unless a response body is
+        // shown (then it finds in the response).
+        let body_shown = self.response_body_shown();
+        let wanted = ui.input_mut(|i| {
+            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::F))
+                || (!body_shown
+                    && i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F)))
+        });
+        if wanted {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let (rect, _) =
@@ -893,7 +962,7 @@ impl App {
         );
         if !focused {
             te.clone()
-                .on_hover_text(format!("Search requests ({})", shortcut("F")));
+                .on_hover_text(format!("Search requests ({})", shortcut("⇧F")));
         }
         if (te.has_focus() || te.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.search.clear();
@@ -1642,6 +1711,9 @@ impl App {
                     &mut start_load,
                     &mut stop_load,
                     &mut cancel_send,
+                    &mut self.find,
+                    &mut self.toast,
+                    &req.url,
                 );
             });
 
@@ -1815,10 +1887,7 @@ impl App {
                 Err(e) => {
                     self.responses.insert(
                         id,
-                        ResponseView {
-                            result: Err(e),
-                            galley: None,
-                        },
+                        ResponseView::new(Err(e)),
                     );
                     self.resp_tab = RespTab::Body;
                 }
@@ -2026,7 +2095,7 @@ impl App {
         }
         let alpha = (1.0 - (age - SHOW) / FADE).clamp(0.0, 1.0);
         let p = theme::palette_for(ctx.global_style().visuals.dark_mode);
-        let failed = !msg.starts_with("Copied");
+        let failed = msg.starts_with("Can't") || msg.starts_with("Could not");
         egui::Area::new(Id::unique("kolibri-toast"))
             .order(egui::Order::Tooltip)
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
@@ -2674,6 +2743,283 @@ fn kv_table(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Response body: find bar and tools, then the (foldable) body.
+fn body_view(
+    ui: &mut Ui,
+    r: &http::HttpResponse,
+    body: &mut BodyView,
+    find: &mut Find,
+    toast: &mut Option<(String, Instant)>,
+    url: &str,
+) {
+    let p = theme::palette(ui);
+    if r.is_json && body.folds.is_none() {
+        body.folds = Some(viewer::folds(&r.display));
+    }
+    let BodyView { folds, collapsed, fold_gen, matches, layout } = body;
+    let folds: &[viewer::Fold] = folds.as_deref().unwrap_or(&[]);
+    if matches.as_ref().is_none_or(|(q, _)| *q != find.query) {
+        *matches = Some((find.query.clone(), viewer::find(&r.display, &find.query, MAX_MATCHES)));
+    }
+    let hits = &matches.as_ref().unwrap().1;
+    if find.current >= hits.len() {
+        find.current = 0;
+    }
+
+    // Toolbar: find field, previous/next, then fold, save and copy buttons.
+    let find_id = Id::unique("kolibri-response-find");
+    if ui.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F))) {
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), find_id).unwrap_or_default();
+        let all = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(find.query.chars().count()),
+        );
+        state.cursor.set_char_range(Some(all));
+        state.store(ui.ctx(), find_id);
+        ui.memory_mut(|m| m.request_focus(find_id));
+    }
+    let mut step = 0i64;
+    ui.horizontal(|ui| {
+        ui.set_height(size::CONTROL);
+        let fw = (ui.available_width() * 0.45).clamp(170.0, 320.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(fw, size::CONTROL), Sense::hover());
+        let focused = ui.memory(|m| m.has_focus(find_id));
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(radius::MD),
+            p.bg_surface,
+            Stroke::new(1.0, if focused { p.accent } else { p.border }),
+            StrokeKind::Inside,
+        );
+        kit::paint_icon(
+            ui.painter(),
+            Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(13.0, 13.0)),
+            Icon::Search,
+            p.text_faint,
+        );
+        let count = if find.query.is_empty() {
+            String::new()
+        } else if hits.is_empty() {
+            "No results".into()
+        } else {
+            let more = if hits.len() == MAX_MATCHES { "+" } else { "" };
+            format!("{} of {}{more}", find.current + 1, hits.len())
+        };
+        let count_w = if count.is_empty() { 0.0 } else { 84.0 };
+        let field = Rect::from_min_max(
+            pos2(rect.left() + 26.0, rect.top()),
+            pos2(rect.right() - 4.0 - count_w, rect.bottom()),
+        );
+        let te = ui.new_child(egui::UiBuilder::new().max_rect(field)).put(
+            field,
+            TextEdit::singleline(&mut find.query)
+                .id(find_id)
+                .frame(Frame::NONE)
+                .hint_text("Find in response")
+                .font(font::body())
+                .desired_width(f32::INFINITY)
+                .min_size(field.size())
+                .align(Align2::LEFT_CENTER),
+        );
+        if !count.is_empty() {
+            ui.painter().text(
+                pos2(rect.right() - 10.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                count,
+                font::small(),
+                if hits.is_empty() { p.danger } else { p.text_muted },
+            );
+        }
+        if !focused {
+            te.clone().on_hover_text(format!("Find in response ({})", shortcut("F")));
+        }
+        if te.changed() {
+            find.current = 0;
+            find.scroll = true;
+        }
+        let (enter, shift, esc) =
+            ui.input(|i| (i.key_pressed(Key::Enter), i.modifiers.shift, i.key_pressed(Key::Escape)));
+        if te.lost_focus() && enter {
+            step = if shift { -1 } else { 1 };
+            te.request_focus();
+        }
+        if (te.has_focus() || te.lost_focus()) && esc {
+            find.query.clear();
+            te.surrender_focus();
+        }
+        if !find.query.is_empty() {
+            ui.add_space(space::XS);
+            if kit::icon_button(ui, Icon::ChevronUp, "Previous match (Shift+Enter)").clicked() {
+                step = -1;
+            }
+            if kit::icon_button(ui, Icon::ChevronDown, "Next match (Enter)").clicked() {
+                step = 1;
+            }
+        }
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if kit::icon_button(ui, Icon::Copy, "Copy body").clicked() {
+                ui.ctx().copy_text(r.display.clone());
+                *toast = Some(("Copied response body".into(), Instant::now()));
+            }
+            if kit::icon_button(ui, Icon::Import, "Save body to file").clicked() {
+                let ct = r
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                    .map(|(_, v)| v.as_str());
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Save response body")
+                    .set_file_name(viewer::file_name(url, ct))
+                    .save_file()
+                {
+                    let msg = match std::fs::write(&path, &r.raw) {
+                        Ok(()) => format!(
+                            "Saved {}",
+                            path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())
+                        ),
+                        Err(e) => format!("Could not save: {e}"),
+                    };
+                    *toast = Some((msg, Instant::now()));
+                }
+            }
+            if !folds.is_empty() {
+                ui.add_space(space::XS);
+                if kit::icon_button(ui, Icon::ExpandAll, "Expand all").clicked() {
+                    collapsed.clear();
+                    *fold_gen += 1;
+                }
+                if kit::icon_button(ui, Icon::CollapseAll, "Collapse all").clicked() {
+                    // Everything but the outermost block, so its keys stay visible.
+                    *collapsed = folds.iter().filter(|f| f.open > 0).map(|f| f.open).collect();
+                    *fold_gen += 1;
+                }
+            }
+        });
+    });
+    ui.add_space(space::SM);
+
+    if step != 0 && !hits.is_empty() {
+        find.current = (find.current as i64 + step).rem_euclid(hits.len() as i64) as usize;
+        find.scroll = true;
+    }
+    let current = (!hits.is_empty()).then_some(find.current);
+    if let (true, Some(i)) = (find.scroll, current) {
+        let line = viewer::line_of(&r.display, hits[i].start);
+        if viewer::reveal_line(line, folds, collapsed) {
+            *fold_gen += 1;
+        }
+    }
+
+    // Lay out the visible text (folds applied, matches highlighted) when anything changed.
+    let dark = ui.visuals().dark_mode;
+    let gutter = if folds.is_empty() { 0.0 } else { 18.0 };
+    let width = ui.available_width() - 2.0 * space::MD - 4.0 - gutter;
+    let fresh = layout.as_ref().is_some_and(|l| {
+        (l.width - width).abs() < 0.5
+            && l.dark == dark
+            && l.fold_gen == *fold_gen
+            && l.query == find.query
+            && l.current == current
+    });
+    if !fresh {
+        let visible = viewer::visible(&r.display, folds, collapsed);
+        let highlight = r.is_json && r.display.len() < 2 * 1024 * 1024;
+        let mut job = json_job(&visible.text, font::mono(), dark, highlight);
+        job.wrap.max_width = width;
+        let mut marks: Vec<(Range<usize>, Mark)> =
+            visible.placeholders.iter().map(|r| (r.clone(), Mark::Placeholder)).collect();
+        for (i, m) in hits.iter().enumerate() {
+            if let Some(v) = visible.map(m) {
+                marks.push((v, if Some(i) == current { Mark::Current } else { Mark::Match }));
+            }
+        }
+        marks.sort_by_key(|m| m.0.start);
+        let hit_bg = p.warning.gamma_multiply(0.3);
+        viewer::overlay(&mut job, &marks, |f, m| match m {
+            Mark::Placeholder => {
+                f.color = p.text_faint;
+                f.italics = true;
+            }
+            Mark::Match => f.background = hit_bg,
+            Mark::Current => {
+                f.background = p.warning;
+                f.color = Color32::from_rgb(24, 24, 27);
+            }
+        });
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        *layout = Some(BodyLayout {
+            width,
+            dark,
+            fold_gen: *fold_gen,
+            query: find.query.clone(),
+            current,
+            visible,
+            galley,
+        });
+    }
+    let l = layout.as_ref().unwrap();
+
+    let mut toggle = None;
+    kit::card(p).show(ui, |ui| {
+        ScrollArea::vertical()
+            .id_salt("resp_body")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(gutter);
+                    let resp = ui.add(Label::new(l.galley.clone()).selectable(true));
+                    let origin = resp.rect.min;
+                    // Fold arrows next to the first row of each foldable line.
+                    if gutter > 0.0 {
+                        let clip = ui.clip_rect();
+                        let (mut line, mut first) = (0, true);
+                        for row in &l.galley.rows {
+                            let rr = row.rect().translate(origin.to_vec2());
+                            if rr.top() > clip.bottom() {
+                                break;
+                            }
+                            if let (true, Some(Some(k))) = (first && rr.bottom() >= clip.top(), l.visible.line_fold.get(line)) {
+                                let f = &folds[*k];
+                                let c = pos2(origin.x - gutter / 2.0 - 2.0, rr.center().y);
+                                let hit = Rect::from_center_size(c, vec2(gutter, rr.height().max(14.0)));
+                                let resp = ui
+                                    .interact(hit, ui.scope_id().with(("fold", f.open)), Sense::click())
+                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                let icon = if collapsed.contains(&f.open) {
+                                    Icon::ChevronRight
+                                } else {
+                                    Icon::ChevronDown
+                                };
+                                let color = if resp.hovered() { p.text } else { p.text_faint };
+                                kit::paint_icon(ui.painter(), Rect::from_center_size(c, vec2(12.0, 12.0)), icon, color);
+                                if resp.clicked() {
+                                    toggle = Some(f.open);
+                                }
+                            }
+                            first = row.ends_with_newline;
+                            line += usize::from(row.ends_with_newline);
+                        }
+                    }
+                    if std::mem::take(&mut find.scroll) {
+                        if let Some(v) = current.and_then(|i| l.visible.map(&hits[i])) {
+                            let ci = l.visible.text[..v.start].chars().count();
+                            let at = l.galley.pos_from_cursor(egui::text::CCursor::new(ci));
+                            ui.scroll_to_rect(at.translate(origin.to_vec2()).expand(8.0), Some(Align::Center));
+                        }
+                    }
+                });
+            });
+    });
+    if let Some(open) = toggle {
+        if !collapsed.remove(&open) {
+            collapsed.insert(open);
+        }
+        *fold_gen += 1;
+    }
+}
+
 fn response_area(
     ui: &mut Ui,
     id: u64,
@@ -2686,6 +3032,9 @@ fn response_area(
     start_load: &mut bool,
     stop_load: &mut bool,
     cancel_send: &mut bool,
+    find: &mut Find,
+    toast: &mut Option<(String, Instant)>,
+    url: &str,
 ) {
     let p = theme::palette(ui);
     let view = responses.get_mut(&id);
@@ -2808,36 +3157,7 @@ fn response_area(
                 );
                 ui.add_space(space::SM);
             }
-            let dark = ui.visuals().dark_mode;
-            let width = ui.available_width() - 2.0 * space::MD - 4.0;
-            let stale =
-                !matches!(&view.galley, Some((w, d, _)) if (*w - width).abs() < 0.5 && *d == dark);
-            if stale {
-                let highlight = r.is_json && r.display.len() < 2 * 1024 * 1024;
-                let mut job = json_job(&r.display, font::mono(), dark, highlight);
-                job.wrap.max_width = width;
-                let g = ui.fonts_mut(|f| f.layout_job(job));
-                view.galley = Some((width, dark, g));
-            }
-            let galley = view.galley.as_ref().unwrap().2.clone();
-            let frame = kit::card(p).show(ui, |ui| {
-                ScrollArea::vertical()
-                    .id_salt("resp_body")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add(Label::new(galley).selectable(true));
-                    });
-            });
-            // Copy button floats in the card's top-right corner.
-            let r_btn = Rect::from_min_size(
-                frame.response.rect.right_top() + vec2(-34.0, 8.0),
-                vec2(26.0, 26.0),
-            );
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r_btn));
-            let copy = kit::icon_button_sized(&mut child, Icon::Copy, "Copy body", 26.0);
-            if copy.clicked() {
-                ui.ctx().copy_text(r.display.clone());
-            }
+            body_view(ui, r, &mut view.body, find, toast, url);
         }
         RespTab::Headers => {
             kit::card(p).inner_margin(Margin::same(0)).show(ui, |ui| {
@@ -3398,10 +3718,7 @@ mod tests {
             }
             app.responses.insert(
                 id,
-                ResponseView {
-                    result: Err("boom".into()),
-                    galley: None,
-                },
+                ResponseView::new(Err("boom".into())),
             );
             for tab in [RespTab::Body, RespTab::Headers, RespTab::LoadTest] {
                 app.resp_tab = tab;

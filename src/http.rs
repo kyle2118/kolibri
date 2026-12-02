@@ -17,6 +17,8 @@ pub struct HttpResponse {
     pub display: String,
     pub is_json: bool,
     pub truncated: bool,
+    /// The body exactly as received (for saving to a file).
+    pub raw: Vec<u8>,
 }
 
 pub type HttpResult = Result<HttpResponse, String>;
@@ -199,6 +201,7 @@ pub fn send(agent: &ureq::Agent, req: &Request) -> HttpResult {
         display,
         is_json,
         truncated,
+        raw: bytes,
     })
 }
 

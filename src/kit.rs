@@ -25,6 +25,9 @@ pub enum Icon {
     Import,
     /// Two chevrons pointing at a line between them.
     CollapseAll,
+    /// Two chevrons pointing away from a line between them.
+    ExpandAll,
+    ChevronUp,
     /// Magnifying glass.
     Search,
     /// Terminal window with a `>_` prompt (copy as cURL).
@@ -103,6 +106,12 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(2.5, 8.0), (13.5, 8.0)]);
             line(&[(5.0, 14.0), (8.0, 11.2), (11.0, 14.0)]);
         }
+        Icon::ExpandAll => {
+            line(&[(5.0, 4.8), (8.0, 2.0), (11.0, 4.8)]);
+            line(&[(2.5, 8.0), (13.5, 8.0)]);
+            line(&[(5.0, 11.2), (8.0, 14.0), (11.0, 11.2)]);
+        }
+        Icon::ChevronUp => line(&[(3.5, 10.0), (8.0, 5.5), (12.5, 10.0)]),
         Icon::Search => {
             p.circle_stroke(pt(7.0, 7.0), 4.5 * s, st);
             line(&[(10.4, 10.4), (13.8, 13.8)]);

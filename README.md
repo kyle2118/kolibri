@@ -20,6 +20,10 @@ exactly as you typed it (`{{token}}` goes out as the literal text `{{token}}`).
   Ctrl/Cmd+Shift+C. The command matches what Send sends (enabled headers only, final URL).
 - **Beautify** formats a JSON body (Ctrl/Cmd+B) with 4-space indents; Tab in the body editor inserts 4 spaces too. Key order and numbers are preserved exactly.
 - **Response**: status, time, size, highlighted body (JSON pretty-printed), headers, Copy.
+  - Find in the body (Ctrl/Cmd+F; Enter / Shift+Enter for next / previous match). When a
+    response is shown, Ctrl/Cmd+Shift+F searches requests instead.
+  - Fold JSON objects and arrays with the arrows in the gutter, or Collapse all / Expand all.
+  - Save the body to a file, byte for byte as received.
 - **Load test**: send the current request N times, or for N seconds, with C parallel
   workers. Shows requests/sec, min/avg/p50/p90/p95/p99/max latency, status code counts and errors.
 

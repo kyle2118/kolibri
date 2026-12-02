@@ -152,6 +152,43 @@ pub struct App {
 const SEND_W: f32 = 116.0;
 
 /// Platform-appropriate shortcut label, e.g. "⌘↵" on macOS, "Ctrl+↵" elsewhere.
+/// Spaces the Tab key inserts in the body editor (and Beautify indents with).
+const TAB: &str = "    ";
+
+/// Turns Tab presses in the multiline editor `id` into 4 spaces, replacing
+/// the selection. egui would insert a tab character, which only looks like
+/// 4 spaces and is sent as a tab. Shift+Tab (outdent) is left to egui.
+fn soft_tab(ui: &Ui, id: Id, text: &mut String) -> bool {
+    if !ui.memory(|m| m.has_focus(id)) {
+        return false;
+    }
+    let tabs = ui.input_mut(|i| {
+        let before = i.events.len();
+        i.events.retain(|e| {
+            !matches!(e, egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. }
+                if !modifiers.shift && !modifiers.alt && !modifiers.command)
+        });
+        before - i.events.len()
+    });
+    if tabs == 0 {
+        return false;
+    }
+    let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+    let n = text.chars().count();
+    let end = egui::text::CCursor::new(n);
+    let [a, b] = state.cursor.char_range().map_or([end, end], |r| r.sorted_cursors());
+    let byte = |c: egui::text::CCursor| {
+        text.char_indices().nth(c.index.0).map_or(text.len(), |(i, _)| i)
+    };
+    let (start, stop) = (byte(a), byte(b));
+    let insert = TAB.repeat(tabs);
+    text.replace_range(start..stop, &insert);
+    let at = egui::text::CCursor::new(a.index.0.min(n) + insert.len());
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(at)));
+    state.store(ui.ctx(), id);
+    true
+}
+
 /// Width of the "cURL" hint chip inside the URL bar.
 const CURL_CHIP_W: f32 = 62.0;
 
@@ -1684,8 +1721,14 @@ impl App {
                                 .max_height(h)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
+                                    let body_id = Id::unique("kolibri-body-editor");
+                                    if soft_tab(ui, body_id, &mut req.body) {
+                                        changed = true;
+                                        self.beautify_err = None;
+                                    }
                                     let r = ui.add(
                                         TextEdit::multiline(&mut req.body)
+                                            .id(body_id)
                                             .code_editor()
                                             .frame(
                                                 Frame::NONE
@@ -1695,7 +1738,7 @@ impl App {
                                             .desired_rows(12)
                                             .min_size(vec2(0.0, h))
                                             .hint_text(if json {
-                                                "{\n  \"key\": \"value\"\n}"
+                                                "{\n    \"key\": \"value\"\n}"
                                             } else {
                                                 "Request body"
                                             })
@@ -3050,6 +3093,36 @@ mod tests {
         };
         let mut out = ctx.run_ui(raw, |ui| app.draw(ui));
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn tab_in_body_inserts_four_spaces() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = test_app();
+        app.req_tab = ReqTab::Body;
+        let id = app.store.selected.unwrap();
+        let req = app.store.find_request_mut(id).unwrap();
+        req.body_kind = BodyKind::Json;
+        req.body = "{\n}".into();
+        frame(&ctx, &mut app, vec![]);
+        let body_id = Id::unique("kolibri-body-editor");
+        ctx.memory_mut(|m| m.request_focus(body_id));
+        let mut state = egui::text_edit::TextEditState::default();
+        let after_brace = egui::text::CCursor::new(2);
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(after_brace)));
+        state.store(&ctx, body_id);
+        frame(&ctx, &mut app, vec![]);
+        let tab = egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![tab, egui::Event::Text("\"a\": 1".into())]);
+        let req = app.store.find_request(id).unwrap();
+        assert_eq!(req.body, "{\n    \"a\": 1}");
     }
 
     #[test]

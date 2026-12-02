@@ -231,7 +231,12 @@ fn truncate(mut s: String, max: usize) -> String {
 pub fn beautify_json(text: &str) -> Result<String, String> {
     let v: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("Invalid JSON: {e}"))?;
-    serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
+    // 4-space indent, the same width the body editor's Tab key inserts.
+    let mut out = Vec::new();
+    let fmt = serde_json::ser::PrettyFormatter::with_indent(b"    ");
+    let mut ser = serde_json::Serializer::with_formatter(&mut out, fmt);
+    serde::Serialize::serialize(&v, &mut ser).map_err(|e| e.to_string())?;
+    String::from_utf8(out).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -250,7 +255,7 @@ mod tests {
     #[test]
     fn beautify_keeps_order_and_numbers() {
         let out = beautify_json(r#"{"z":1.10,"a":[1,2],"big":12345678901234567890123}"#).unwrap();
-        assert_eq!(out, "{\n  \"z\": 1.10,\n  \"a\": [\n    1,\n    2\n  ],\n  \"big\": 12345678901234567890123\n}");
+        assert_eq!(out, "{\n    \"z\": 1.10,\n    \"a\": [\n        1,\n        2\n    ],\n    \"big\": 12345678901234567890123\n}");
     }
 
     #[test]

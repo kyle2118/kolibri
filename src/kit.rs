@@ -27,6 +27,8 @@ pub enum Icon {
     CollapseAll,
     /// Magnifying glass.
     Search,
+    /// Terminal window with a `>_` prompt (copy as cURL).
+    Terminal,
     Send,
     Copy,
     Close,
@@ -104,6 +106,16 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Search => {
             p.circle_stroke(pt(7.0, 7.0), 4.5 * s, st);
             line(&[(10.4, 10.4), (13.8, 13.8)]);
+        }
+        Icon::Terminal => {
+            p.rect_stroke(
+                Rect::from_min_max(pt(1.8, 2.8), pt(14.2, 13.2)),
+                2.0 * s,
+                st,
+                StrokeKind::Middle,
+            );
+            line(&[(4.6, 6.0), (6.9, 8.0), (4.6, 10.0)]);
+            line(&[(8.6, 10.2), (11.6, 10.2)]);
         }
         Icon::Send => {
             closed(&[(2.5, 7.6), (13.8, 2.6), (9.4, 13.6), (7.6, 9.0)]);

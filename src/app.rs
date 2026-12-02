@@ -108,6 +108,8 @@ enum Action {
     CollapseAll,
     ImportPostman,
     Duplicate(u64),
+    /// Put the request on the clipboard as a curl command.
+    CopyCurl(u64),
     AskDelete(Item),
 }
 
@@ -142,6 +144,10 @@ pub struct App {
     curl_err: Option<String>,
     /// Summary shown after a pasted cURL command filled in the request.
     curl_ok: Option<String>,
+    /// Text to put on the clipboard this frame.
+    clipboard: Option<String>,
+    /// Short message at the bottom of the window ("Copied as cURL") and when it appeared.
+    toast: Option<(String, Instant)>,
     logo: Option<egui::TextureHandle>,
 
     #[cfg(feature = "qa")]
@@ -312,6 +318,8 @@ impl App {
             beautify_err: None,
             curl_err: None,
             curl_ok: None,
+            clipboard: None,
+            toast: None,
             logo: None,
             #[cfg(feature = "qa")]
             qa: None,
@@ -523,6 +531,17 @@ impl App {
                     focus: true,
                 });
                 self.touch();
+            }
+            Action::CopyCurl(rid) => {
+                let Some(req) = self.store.find_request(rid) else { return };
+                let msg = match curl::to_curl(req) {
+                    Ok(cmd) => {
+                        self.clipboard = Some(cmd);
+                        "Copied as cURL".to_owned()
+                    }
+                    Err(e) => format!("Can't copy as cURL: {e}"),
+                };
+                self.toast = Some((msg, Instant::now()));
             }
             Action::Duplicate(rid) => {
                 let Some((fid, ri)) = self.store.locate_request(rid) else {
@@ -1046,6 +1065,10 @@ impl App {
                     out.actions.push(Action::Duplicate(rid));
                     ui.close();
                 }
+                if kit::menu_item(ui, Some(Icon::Terminal), "Copy as cURL", false).clicked() {
+                    out.actions.push(Action::CopyCurl(rid));
+                    ui.close();
+                }
                 kit::menu_separator(ui);
                 if kit::menu_item(ui, Some(Icon::Trash), "Delete request", true).clicked() {
                     out.actions.push(Action::AskDelete(Item::Request(rid)));
@@ -1271,6 +1294,10 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let toggle = kit::theme_toggle(ui, &mut dark);
                 theme_changed = toggle.changed();
+                let tip = format!("Copy as cURL ({})", shortcut("⇧C"));
+                if kit::icon_button_sized(ui, Icon::Terminal, &tip, size::CONTROL).clicked() {
+                    header_action = Some(Action::CopyCurl(id));
+                }
                 #[cfg(feature = "qa")]
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(Id::unique("qa_theme_toggle"), toggle.rect));
@@ -1987,18 +2014,68 @@ impl App {
         }
     }
 
+    /// Small pill at the bottom center that fades out after a moment.
+    fn draw_toast(&mut self, ctx: &egui::Context) {
+        const SHOW: f32 = 1.6;
+        const FADE: f32 = 0.3;
+        let Some((msg, at)) = &self.toast else { return };
+        let age = at.elapsed().as_secs_f32();
+        if age > SHOW + FADE {
+            self.toast = None;
+            return;
+        }
+        let alpha = (1.0 - (age - SHOW) / FADE).clamp(0.0, 1.0);
+        let p = theme::palette_for(ctx.global_style().visuals.dark_mode);
+        let failed = !msg.starts_with("Copied");
+        egui::Area::new(Id::unique("kolibri-toast"))
+            .order(egui::Order::Tooltip)
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.set_opacity(alpha);
+                Frame::new()
+                    .fill(p.bg_elevated)
+                    .stroke(Stroke::new(1.0, p.border_strong))
+                    .corner_radius(CornerRadius::same(radius::LG))
+                    .shadow(egui::Shadow {
+                        offset: [0, 4],
+                        blur: 16,
+                        spread: 0,
+                        color: p.shadow,
+                    })
+                    .inner_margin(Margin::symmetric(space::MD as i8, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (icon, color) = if failed {
+                                (Icon::Alert, p.warning)
+                            } else {
+                                (Icon::Check, p.success)
+                            };
+                            kit::icon(ui, icon, size::ICON, color);
+                            ui.label(RichText::new(msg).font(font::label()).color(p.text));
+                        });
+                    });
+            });
+        ctx.request_repaint();
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if self.rename.is_some() || self.confirm_delete.is_some() {
             return;
         }
         // Tabs work even while typing.
         let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
-        let (new, close) = ctx.input_mut(|i| {
+        let copy_curl = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::C);
+        let (new, close, copy) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&cmd(Key::N)),
                 i.consume_shortcut(&cmd(Key::W)),
+                i.consume_shortcut(&copy_curl),
             )
         });
+        if let Some(id) = self.store.selected.filter(|_| copy) {
+            self.apply(Action::CopyCurl(id));
+        }
         if new {
             self.apply(Action::NewDraft);
         }
@@ -2107,6 +2184,10 @@ impl App {
             .show(ui, |ui| self.main_area(ui));
 
         self.delete_modal(&ctx);
+        if let Some(text) = self.clipboard.take() {
+            ctx.copy_text(text);
+        }
+        self.draw_toast(&ctx);
 
         if self.dirty {
             if self.last_edit.elapsed() >= Duration::from_millis(400) {
@@ -3093,6 +3174,38 @@ mod tests {
         };
         let mut out = ctx.run_ui(raw, |ui| app.draw(ui));
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn copy_as_curl_from_shortcut() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = test_app();
+        frame(&ctx, &mut app, vec![]);
+        let id = app.store.selected.unwrap();
+        let want = curl::to_curl(app.store.find_request(id).unwrap()).unwrap();
+        let key = egui::Event::Key {
+            key: Key::C,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND | Modifiers::SHIFT,
+        };
+        let raw = egui::RawInput { events: vec![key], ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| app.draw(ui));
+        out.textures_delta.clear();
+        let copied = out.platform_output.commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        });
+        assert_eq!(copied.as_deref(), Some(want.as_str()));
+        assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("Copied as cURL"));
+
+        // A request without a URL can't be copied; nothing goes on the clipboard.
+        app.store.find_request_mut(id).unwrap().url.clear();
+        app.apply(Action::CopyCurl(id));
+        assert_eq!(app.clipboard, None);
+        assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("Can't copy as cURL: Enter a URL"));
     }
 
     #[test]

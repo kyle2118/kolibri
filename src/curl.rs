@@ -1,4 +1,5 @@
-//! Import a request from a pasted `curl` command.
+//! Import a request from a pasted `curl` command, and export one as a
+//! `curl` command (`to_curl`).
 //!
 //! The command is split into words the way a POSIX shell would (quotes,
 //! `$'...'`, backslash escapes and line continuations), but nothing is ever
@@ -274,6 +275,10 @@ pub fn parse(cmd: &str) -> Result<Imported, String> {
                 get = true;
                 continue;
             }
+            if w == "--head" {
+                method = Some("HEAD".into());
+                continue;
+            }
             let Some(name) = long_with_value(&w) else {
                 return Err(format!("Unsupported curl option: {w}"));
             };
@@ -288,6 +293,10 @@ pub fn parse(cmd: &str) -> Result<Imported, String> {
                 }
                 if c == 'G' {
                     get = true;
+                    continue;
+                }
+                if c == 'I' {
+                    method = Some("HEAD".into());
                     continue;
                 }
                 let Some(name) = short_with_value(c) else {
@@ -413,6 +422,42 @@ pub fn parse(cmd: &str) -> Result<Imported, String> {
     })
 }
 
+/// The request as a `curl` command, one option per line. It is built from
+/// exactly what Send would send: the final URL (scheme added, fragment
+/// dropped, illegal characters escaped), enabled headers only, the default
+/// Content-Type when none is set, and the body as-is (`--data-raw`, so `@`
+/// is not read as a file name). Values are single-quoted for POSIX shells.
+pub fn to_curl(req: &Request) -> Result<String, String> {
+    let p = crate::http::prepare(req)?;
+    let body = String::from_utf8_lossy(&p.body);
+    let mut lines = vec![format!("curl {}", shell_quote(&p.uri.to_string()))];
+    match (req.method, body.is_empty()) {
+        (Method::HEAD, true) => lines.push("--head".into()),
+        // curl's defaults: GET without data, POST with it.
+        (Method::GET, true) | (Method::POST, false) => {}
+        (m, _) => lines.push(format!("--request {}", m.as_str())),
+    }
+    for (name, value) in &p.headers {
+        let value = String::from_utf8_lossy(value.as_bytes());
+        // `Name;` is how curl sends a header with an empty value.
+        let h = if value.is_empty() {
+            format!("{name};")
+        } else {
+            format!("{name}: {value}")
+        };
+        lines.push(format!("--header {}", shell_quote(&h)));
+    }
+    if !body.is_empty() {
+        lines.push(format!("--data-raw {}", shell_quote(&body)));
+    }
+    Ok(lines.join(" \\\n  "))
+}
+
+/// Single-quote `s` for a POSIX shell (`'` becomes `'\''`).
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 fn base64(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
@@ -462,6 +507,79 @@ mod tests {
         assert_eq!(r.url, "https://api.example.com/users?page=2");
         assert!(r.headers.is_empty());
         assert_eq!(r.body_kind, BodyKind::None);
+    }
+
+    fn req(method: Method, url: &str, headers: &[(&str, &str)], kind: BodyKind, body: &str) -> Request {
+        Request {
+            method,
+            url: url.into(),
+            headers: headers.iter().map(|(k, v)| KeyValue::new(k, v)).collect(),
+            body_kind: kind,
+            body: body.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn exports_what_send_would_send() {
+        let mut r = req(
+            Method::PUT,
+            "api.test/users/1?x={{id}}#frag",
+            &[("Authorization", "Bearer {{token}}"), ("X-Off", "1"), ("X-Empty", "")],
+            BodyKind::Json,
+            "{\n    \"name\": \"O'Brien\"\n}",
+        );
+        r.headers[1].enabled = false;
+        assert_eq!(
+            to_curl(&r).unwrap(),
+            "curl 'http://api.test/users/1?x=%7B%7Bid%7D%7D' \\\n  \
+             --request PUT \\\n  \
+             --header 'authorization: Bearer {{token}}' \\\n  \
+             --header 'x-empty;' \\\n  \
+             --header 'content-type: application/json' \\\n  \
+             --data-raw '{\n    \"name\": \"O'\\''Brien\"\n}'"
+        );
+    }
+
+    #[test]
+    fn export_uses_curl_method_defaults() {
+        let get = req(Method::GET, "https://a.test/", &[], BodyKind::None, "");
+        assert_eq!(to_curl(&get).unwrap(), "curl 'https://a.test/'");
+        let post = req(Method::POST, "https://a.test/", &[], BodyKind::Text, "a=1");
+        assert!(!to_curl(&post).unwrap().contains("--request"));
+        let head = req(Method::HEAD, "https://a.test/", &[], BodyKind::None, "");
+        assert!(to_curl(&head).unwrap().contains("--head"));
+        let del = req(Method::DELETE, "https://a.test/", &[], BodyKind::None, "");
+        assert!(to_curl(&del).unwrap().contains("--request DELETE"));
+        let empty = req(Method::GET, "  ", &[], BodyKind::None, "");
+        assert_eq!(to_curl(&empty), Err("Enter a URL".into()));
+    }
+
+    #[test]
+    fn export_then_import_round_trips() {
+        for r in [
+            req(Method::GET, "https://a.test/x?q=a b", &[("Accept", "*/*")], BodyKind::None, ""),
+            req(Method::GET, "https://a.test/", &[], BodyKind::Json, "{\"q\": 1}"),
+            req(Method::POST, "https://a.test/", &[("Content-Type", "application/json")], BodyKind::Json, "{\"a\": \"it's $HOME `x` \\\\n\"}"),
+            req(Method::PATCH, "https://a.test/", &[("X-Empty", "")], BodyKind::Text, "@not-a-file\nline 2"),
+            req(Method::HEAD, "https://a.test/", &[], BodyKind::None, ""),
+            req(Method::OPTIONS, "https://a.test/", &[], BodyKind::None, ""),
+        ] {
+            let cmd = to_curl(&r).unwrap();
+            let back = parse(&cmd).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+            assert_eq!(back.method, r.method, "{cmd}");
+            assert_eq!(back.body, r.body, "{cmd}");
+            assert_eq!(back.body_kind, r.body_kind, "{cmd}");
+            let sent = crate::http::prepare(&r).unwrap();
+            assert_eq!(back.url, sent.uri.to_string(), "{cmd}");
+            let names: Vec<_> = back.headers.iter().map(|h| (h.key.to_lowercase(), h.value.clone())).collect();
+            let want: Vec<_> = sent
+                .headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_owned()))
+                .collect();
+            assert_eq!(names, want, "{cmd}");
+        }
     }
 
     #[test]

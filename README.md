@@ -16,6 +16,8 @@ exactly as you typed it (`{{token}}` goes out as the literal text `{{token}}`).
   params, headers and body (values kept exactly as written; nothing is expanded).
   The **cURL** chip at the right end of the URL bar explains this on hover and selects the
   URL when clicked, so the paste replaces it. A confirmation shows what was filled in.
+- **Copy as cURL**: right-click a request, click the terminal icon above Send, or press
+  Ctrl/Cmd+Shift+C. The command matches what Send sends (enabled headers only, final URL).
 - **Beautify** formats a JSON body (Ctrl/Cmd+B) with 4-space indents; Tab in the body editor inserts 4 spaces too. Key order and numbers are preserved exactly.
 - **Response**: status, time, size, highlighted body (JSON pretty-printed), headers, Copy.
 - **Load test**: send the current request N times, or for N seconds, with C parallel

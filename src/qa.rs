@@ -663,7 +663,8 @@ fn steps() -> Vec<Step> {
             setup: |a, _| {
                 a.search.clear();
                 select(a, "Update user");
-                a.curl_ok = Some("Set the method (PUT), URL, 2 headers and a body.".into())
+                a.curl_ok = Some("Set the method (PUT), URL, 2 headers and a body.".into());
+                a.toast = Some(("Copied as cURL".into(), std::time::Instant::now()))
             },
             ready: always,
             click: None,

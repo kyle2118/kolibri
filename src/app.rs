@@ -2467,20 +2467,20 @@ fn tab(
     busy: bool,
 ) -> Option<Action> {
     const H: f32 = 32.0;
+    /// Every tab is this wide; the name gets whatever the method leaves
+    /// (about 13 characters next to GET).
+    const W: f32 = 168.0;
     const PAD: f32 = 10.0;
-    const METHOD_W: f32 = 38.0;
+    const GAP: f32 = 6.0;
     const CLOSE_W: f32 = 18.0;
+    const FADE_W: f32 = 22.0;
+    const TIP_AFTER: f64 = 2.0;
     let name = if req.name.is_empty() {
         "Untitled"
     } else {
         &req.name
     };
-    let text_w = kit::galley(ui, name, font::body(), p.text)
-        .size()
-        .x
-        .min(160.0);
-    let w = PAD + METHOD_W + text_w + 8.0 + CLOSE_W + PAD - 4.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, H), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(W, H), Sense::click());
     let hovered = resp.hovered();
     let cr = CornerRadius {
         nw: radius::MD,
@@ -2512,27 +2512,43 @@ fn tab(
     }
     let cy = rect.center().y;
     let x = rect.left() + PAD;
-    ui.painter().text(
+    let method = ui.painter().text(
         pos2(x, cy),
         Align2::LEFT_CENTER,
         method_short(req.method),
         font::mono_small(),
         p.method(req.method),
     );
-    let tc = if active { p.text } else { p.text_muted };
-    kit::paint_text_clipped(
-        ui,
-        pos2(x + METHOD_W, cy),
-        Align2::LEFT_CENTER,
-        name,
-        font::body(),
-        tc,
-        text_w,
-    );
     let close = Rect::from_center_size(
         pos2(rect.right() - PAD + 4.0 - CLOSE_W / 2.0, cy),
         vec2(CLOSE_W, CLOSE_W),
     );
+    // Name: clipped to its slot; a long one fades out instead of "…".
+    let tc = if active { p.text } else { p.text_muted };
+    let slot = Rect::from_x_y_ranges(method.right() + GAP..=close.left() - 2.0, rect.y_range());
+    let g = kit::galley(ui, name, font::body(), tc);
+    let long = g.size().x > slot.width();
+    ui.painter()
+        .with_clip_rect(slot.intersect(ui.clip_rect()))
+        .galley(pos2(slot.left(), cy - g.size().y / 2.0), g, tc);
+    if long {
+        let bg = if active {
+            p.bg_surface
+        } else if hovered {
+            p.bg_hover
+        } else {
+            p.bg_app
+        };
+        let fade = Rect::from_x_y_ranges(slot.right() - FADE_W..=slot.right(), rect.top() + 3.0..=rect.bottom() - 3.0);
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(fade.left_top(), Color32::TRANSPARENT);
+        mesh.colored_vertex(fade.right_top(), bg);
+        mesh.colored_vertex(fade.right_bottom(), bg);
+        mesh.colored_vertex(fade.left_bottom(), Color32::TRANSPARENT);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().add(mesh);
+    }
     let on_close = resp.hover_pos().is_some_and(|h| close.contains(h));
     if hovered || (active && !draft && !busy) {
         if on_close {
@@ -2550,14 +2566,24 @@ fn tab(
         let c = if busy { p.accent } else { p.text_muted };
         ui.painter().circle_filled(close.center(), 3.5, c);
     }
-    let tip = if draft {
-        "Not saved in a folder yet"
+    // Full name after hovering for a while (not the usual short delay).
+    let since_id = resp.id.with("hover_since");
+    let now = ui.input(|i| i.time);
+    let resp = if hovered && !on_close {
+        let since = ui.data_mut(|d| *d.get_temp_mut_or(since_id, now));
+        if now - since >= TIP_AFTER {
+            let tip = if draft {
+                format!("{name}\nNot saved in a folder yet")
+            } else {
+                name.to_owned()
+            };
+            resp.on_hover_text(tip)
+        } else {
+            ui.ctx().request_repaint_after(Duration::from_secs_f64(TIP_AFTER - (now - since)));
+            resp
+        }
     } else {
-        ""
-    };
-    let resp = if draft && hovered && !on_close {
-        resp.on_hover_text(tip)
-    } else {
+        ui.data_mut(|d| d.remove::<f64>(since_id));
         resp
     };
     if resp.middle_clicked() || (resp.clicked() && on_close) {

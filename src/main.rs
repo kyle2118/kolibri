@@ -3,6 +3,7 @@
 mod app;
 mod curl;
 mod highlight;
+mod history;
 mod http;
 mod kit;
 mod loadtest;

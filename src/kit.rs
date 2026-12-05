@@ -34,6 +34,8 @@ pub enum Icon {
     Search,
     /// Terminal window with a `>_` prompt (copy as cURL).
     Terminal,
+    /// Clock with a counter-clockwise arrow.
+    History,
     Send,
     Copy,
     Close,
@@ -132,6 +134,18 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             );
             line(&[(4.6, 6.0), (6.9, 8.0), (4.6, 10.0)]);
             line(&[(8.6, 10.2), (11.6, 10.2)]);
+        }
+        Icon::History => {
+            // Arc from the left, clockwise almost all the way round.
+            let pts: Vec<(f32, f32)> = (0..=24)
+                .map(|i| {
+                    let a = (200.0 + 300.0 * i as f32 / 24.0).to_radians();
+                    (8.3 + 5.6 * a.cos(), 8.0 + 5.6 * a.sin())
+                })
+                .collect();
+            line(&pts);
+            line(&[(1.4, 4.4), (3.0, 6.1), (5.1, 5.0)]);
+            line(&[(8.3, 5.2), (8.3, 8.2), (10.4, 9.5)]);
         }
         Icon::Send => {
             closed(&[(2.5, 7.6), (13.8, 2.6), (9.4, 13.6), (7.6, 9.0)]);

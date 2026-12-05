@@ -1,5 +1,6 @@
 use crate::curl;
 use crate::highlight::json_job;
+use crate::history::{self, History, Outcome};
 use crate::http::{self, HttpResult};
 use crate::kit::{self, seg, Icon};
 use crate::loadtest;
@@ -164,6 +165,8 @@ enum Action {
     Duplicate(u64),
     /// Put the request on the clipboard as a curl command.
     CopyCurl(u64),
+    /// Open a request as it was sent (history entry `seq`) in a new draft tab.
+    OpenFromHistory(u64),
     AskDelete(Item),
 }
 
@@ -203,6 +206,12 @@ pub struct App {
     /// Short message at the bottom of the window ("Copied as cURL") and when it appeared.
     toast: Option<(String, Instant)>,
     find: Find,
+    /// Requests sent this session (not saved).
+    history: History,
+    history_open: bool,
+    history_filter: String,
+    /// History entry shown expanded (its `seq`).
+    history_sel: Option<u64>,
     logo: Option<egui::TextureHandle>,
 
     #[cfg(feature = "qa")]
@@ -376,6 +385,10 @@ impl App {
             clipboard: None,
             toast: None,
             find: Find::default(),
+            history: History::default(),
+            history_open: false,
+            history_filter: String::new(),
+            history_sel: None,
             logo: None,
             #[cfg(feature = "qa")]
             qa: None,
@@ -480,6 +493,7 @@ impl App {
         let Some(req) = self.store.find_request(id).cloned() else {
             return;
         };
+        self.history.start(&req);
         let (tx, rx) = channel();
         let agent = self.agent.clone();
         let ctx = ctx.clone();
@@ -495,6 +509,8 @@ impl App {
     }
 
     fn poll_inflight(&mut self) {
+        let inflight = &self.inflight;
+        self.history.cancel_missing(|id| inflight.contains_key(&id));
         let mut done = Vec::new();
         for (id, (_, rx)) in &self.inflight {
             match rx.try_recv() {
@@ -506,6 +522,18 @@ impl App {
         for (id, r) in done {
             self.inflight.remove(&id);
             let result = r.unwrap_or_else(|| Err("Request thread stopped unexpectedly".into()));
+            self.history.finish(
+                id,
+                match &result {
+                    Ok(r) => Outcome::Done {
+                        status: r.status,
+                        reason: r.reason.clone(),
+                        elapsed: r.elapsed,
+                        size: r.size,
+                    },
+                    Err(e) => Outcome::Failed(e.clone()),
+                },
+            );
             self.responses.insert(
                 id,
                 ResponseView::new(result),
@@ -619,6 +647,15 @@ impl App {
                     Err(e) => format!("Can't copy as cURL: {e}"),
                 };
                 self.toast = Some((msg, Instant::now()));
+            }
+            Action::OpenFromHistory(seq) => {
+                let Some(e) = self.history.get(seq) else { return };
+                let id = self.store.new_id();
+                let mut req = e.request.clone();
+                req.id = id;
+                self.store.drafts.push(req);
+                self.open_tab(id);
+                self.touch();
             }
             Action::Duplicate(rid) => {
                 let Some((fid, ri)) = self.store.locate_request(rid) else {
@@ -2109,6 +2146,237 @@ impl App {
     }
 
     /// Small pill at the bottom center that fades out after a moment.
+    /// History along the bottom of the window: a one-line bar showing the
+    /// last send, which opens (click or ⌘Y) into the list of everything
+    /// sent this session, newest first.
+    fn history_panel(&mut self, ui: &mut Ui) {
+        const BAR_H: f32 = 30.0;
+        let p = theme::palette(ui);
+        let frame = Frame::new().fill(p.bg_sidebar);
+        if !self.history_open {
+            egui::Panel::bottom("history_bar")
+                .exact_size(BAR_H)
+                .resizable(false)
+                .frame(frame)
+                .show(ui, |ui| {
+                    if self.history_header(ui, BAR_H) {
+                        self.history_open = true;
+                    }
+                });
+            return;
+        }
+        let max_h = (ui.available_height() * 0.6).max(160.0);
+        let mut act = None;
+        egui::Panel::bottom("history_panel")
+            .resizable(true)
+            .default_size(260.0)
+            .min_size(140.0)
+            .max_size(max_h)
+            .frame(frame)
+            .show(ui, |ui| {
+                if self.history_header(ui, BAR_H) {
+                    self.history_open = false;
+                }
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.min_rect().bottom(),
+                    Stroke::new(1.0, p.border),
+                );
+                act = self.history_list(ui);
+            });
+        match act {
+            Some(HistoryAct::Copy(text)) => {
+                self.clipboard = Some(text);
+                self.toast = Some(("Copied as cURL".into(), Instant::now()));
+            }
+            Some(HistoryAct::Open(seq)) => self.apply(Action::OpenFromHistory(seq)),
+            Some(HistoryAct::Goto(id)) => self.apply(Action::Select(id)),
+            None => {}
+        }
+    }
+
+    /// The bar: title, count and (closed) the last send; (open) filter and
+    /// Clear. True when clicked to open or close.
+    fn history_header(&mut self, ui: &mut Ui, h: f32) -> bool {
+        let p = theme::palette(ui);
+        let open = self.history_open;
+        let full = ui.available_rect_before_wrap();
+        // Room on the right for the filter field and Clear when open.
+        let controls_w = if open { 300.0 } else { 0.0 };
+        let rect = Rect::from_min_size(full.min, vec2(full.width() - controls_w, h));
+        let resp = ui
+            .interact(rect, Id::unique("kolibri-history-bar"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let cy = rect.center().y;
+        let painter = ui.painter();
+        if resp.hovered() {
+            painter.rect_filled(rect, 0.0, p.bg_hover);
+        }
+        let mut x = rect.left() + space::MD;
+        kit::paint_icon(
+            painter,
+            Rect::from_center_size(pos2(x + 6.0, cy), vec2(12.0, 12.0)),
+            if open { Icon::ChevronDown } else { Icon::ChevronUp },
+            p.text_muted,
+        );
+        x += 20.0;
+        kit::paint_icon(
+            painter,
+            Rect::from_center_size(pos2(x + 7.0, cy), vec2(14.0, 14.0)),
+            Icon::History,
+            p.text_muted,
+        );
+        x += 21.0;
+        let title = kit::galley(ui, "History", font::label(), p.text);
+        let tw = title.size().x;
+        painter.galley(pos2(x, cy - title.size().y / 2.0), title, p.text);
+        x += tw + 6.0;
+        let n = self.history.entries.len();
+        if n > 0 {
+            let count = kit::galley(ui, n.to_string(), font::small(), p.text_faint);
+            let cw = count.size().x;
+            painter.galley(pos2(x, cy - count.size().y / 2.0), count, p.text_faint);
+            x += cw;
+        }
+
+        let keys = shortcut("Y");
+        let kw = kit::keys_width(ui, &keys, font::small());
+        let right = rect.right() - space::MD;
+        if !open {
+            kit::paint_keys(ui, right - kw, cy, &keys, font::small(), p.text_faint);
+            // The last send, so you can glance at it without opening.
+            if let Some(e) = self.history.entries.last() {
+                x += space::LG;
+                let (code, color) = outcome_label(p, &e.outcome);
+                let max = right - kw - space::LG;
+                let cw = kit::galley(ui, code.clone(), font::mono_small(), color).size().x;
+                if max - x > 120.0 {
+                    kit::paint_text_clipped(ui, pos2(x, cy), Align2::LEFT_CENTER, &code, font::mono_small(), color, 60.0);
+                    x += cw + space::SM;
+                    let m = e.method();
+                    kit::paint_text_clipped(ui, pos2(x, cy), Align2::LEFT_CENTER, m.as_str(), font::mono_small(), p.method(m), 60.0);
+                    x += kit::galley(ui, m.as_str(), font::mono_small(), p.text).size().x + space::SM;
+                    kit::paint_text_clipped(ui, pos2(x, cy), Align2::LEFT_CENTER, &e.request.url, font::mono_small(), p.text_muted, max - x);
+                }
+            }
+        } else {
+            let r = Rect::from_min_max(
+                pos2(rect.right() + space::SM, rect.top() + 3.0),
+                pos2(full.right() - space::MD, rect.bottom() - 3.0),
+            );
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(r)
+                    .layout(Layout::right_to_left(Align::Center)),
+            );
+            let clear = kit::Button::ghost("Clear")
+                .icon(Icon::Trash)
+                .small()
+                .enabled(self.history.entries.iter().any(|e| e.outcome != Outcome::Pending));
+            if child.add(clear).on_hover_text("Remove all entries").clicked() {
+                self.history.clear();
+                self.history_sel = None;
+            }
+            child.add_space(space::XS);
+            child.add(
+                TextEdit::singleline(&mut self.history_filter)
+                    .id(Id::unique("kolibri-history-filter"))
+                    .hint_text("Filter: method, URL, status")
+                    .font(font::small())
+                    .desired_width(child.available_width())
+                    .align(Align2::LEFT_CENTER),
+            );
+        }
+        ui.advance_cursor_after_rect(Rect::from_min_size(full.min, vec2(full.width(), h)));
+        resp.clicked()
+    }
+
+    fn history_list(&mut self, ui: &mut Ui) -> Option<HistoryAct> {
+        const ROW_H: f32 = 28.0;
+        let p = theme::palette(ui);
+        let mut act = None;
+        let filter = self.history_filter.clone();
+        let shown: Vec<usize> = (0..self.history.entries.len())
+            .rev()
+            .filter(|&i| self.history.entries[i].matches(&filter))
+            .collect();
+        if shown.is_empty() {
+            ui.add_space(space::LG);
+            ui.vertical_centered(|ui| {
+                let msg = if self.history.entries.is_empty() {
+                    "Requests you send show up here, newest first."
+                } else {
+                    "No entries match the filter."
+                };
+                ui.label(RichText::new(msg).font(font::body()).color(p.text_faint));
+            });
+            return None;
+        }
+        if self.history.entries.iter().any(|e| e.outcome == Outcome::Pending) {
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        } else {
+            ui.ctx().request_repaint_after(Duration::from_secs(5));
+        }
+        ScrollArea::vertical()
+            .id_salt("history_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for i in shown {
+                    let e = &self.history.entries[i];
+                    let (rect, resp) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), ROW_H),
+                        Sense::click(),
+                    );
+                    let open = self.history_sel == Some(e.seq);
+                    if open || resp.hovered() {
+                        ui.painter().rect_filled(rect, 0.0, if open { p.bg_active } else { p.bg_hover });
+                    }
+                    let cy = rect.center().y;
+                    let mut x = rect.left() + space::MD;
+                    let (code, color) = outcome_label(p, &e.outcome);
+                    kit::paint_text_clipped(ui, pos2(x, cy), Align2::LEFT_CENTER, &code, font::mono_small(), color, 44.0);
+                    x += 48.0;
+                    let m = e.method();
+                    kit::paint_text_clipped(ui, pos2(x, cy), Align2::LEFT_CENTER, m.as_str(), font::mono_small(), p.method(m), 56.0);
+                    x += 62.0;
+                    // Right columns: time, size, age.
+                    let mut rx = rect.right() - space::MD;
+                    let small = font::small();
+                    kit::paint_text_clipped(ui, pos2(rx, cy), Align2::RIGHT_CENTER, &history::ago(e.at.elapsed()), small.clone(), p.text_faint, 40.0);
+                    rx -= 48.0;
+                    let (time, size) = match &e.outcome {
+                        Outcome::Done { elapsed, size, .. } => (fmt_dur(*elapsed), fmt_size(*size as u64)),
+                        Outcome::Pending => (fmt_dur(e.at.elapsed()), String::new()),
+                        _ => (String::new(), String::new()),
+                    };
+                    if rect.width() > 520.0 {
+                        kit::paint_text_clipped(ui, pos2(rx, cy), Align2::RIGHT_CENTER, &size, small.clone(), p.text_muted, 70.0);
+                        rx -= 78.0;
+                    }
+                    kit::paint_text_clipped(ui, pos2(rx, cy), Align2::RIGHT_CENTER, &time, small, p.text_muted, 70.0);
+                    rx -= 78.0;
+                    kit::paint_text_clipped(ui, pos2(x, cy), Align2::LEFT_CENTER, &e.request.url, font::mono_small(), p.text, rx - x);
+                    if resp.clicked() {
+                        self.history_sel = if open { None } else { Some(e.seq) };
+                    }
+                    if open {
+                        let saved = self.store.find_request(e.request_id).is_some();
+                        Frame::new()
+                            .inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 12 })
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = space::SM;
+                                if let Some(a) = history_details(ui, p, e, saved) {
+                                    act = Some(a);
+                                }
+                            });
+                    }
+                    kit::divider(ui);
+                }
+            });
+        act
+    }
+
     fn draw_toast(&mut self, ctx: &egui::Context) {
         const SHOW: f32 = 1.6;
         const FADE: f32 = 0.3;
@@ -2160,13 +2428,17 @@ impl App {
         // Tabs work even while typing.
         let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
         let copy_curl = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::C);
-        let (new, close, copy) = ctx.input_mut(|i| {
+        let (new, close, copy, hist) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&cmd(Key::N)),
                 i.consume_shortcut(&cmd(Key::W)),
                 i.consume_shortcut(&copy_curl),
+                i.consume_shortcut(&cmd(Key::Y)),
             )
         });
+        if hist {
+            self.history_open = !self.history_open;
+        }
         if let Some(id) = self.store.selected.filter(|_| copy) {
             self.apply(Action::CopyCurl(id));
         }
@@ -2256,6 +2528,8 @@ impl App {
                 });
         }
 
+        self.history_panel(ui);
+
         egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(size::SIDEBAR_DEFAULT)
@@ -2291,6 +2565,73 @@ impl App {
             }
         }
     }
+}
+
+/// What a click in the history panel asks for.
+enum HistoryAct {
+    Copy(String),
+    Open(u64),
+    Goto(u64),
+}
+
+/// Short status for a history row ("200", "ERR", …) and its color.
+fn outcome_label(p: &Palette, o: &Outcome) -> (String, Color32) {
+    match o {
+        Outcome::Done { status, .. } => (status.to_string(), p.status(*status)),
+        Outcome::Pending => ("···".into(), p.accent),
+        Outcome::Failed(_) => ("ERR".into(), p.danger),
+        Outcome::Cancelled => ("—".into(), p.text_faint),
+    }
+}
+
+/// An opened history entry: what it was, the error if any, its cURL
+/// command, and buttons to copy it, reopen it, or go to its request.
+fn history_details(ui: &mut Ui, p: &Palette, e: &history::Entry, saved: bool) -> Option<HistoryAct> {
+    let mut act = None;
+    ui.horizontal(|ui| {
+        ui.set_height(size::CONTROL_SM);
+        let name = if e.request.name.is_empty() { "Untitled" } else { &e.request.name };
+        let what = match &e.outcome {
+            Outcome::Done { status, reason, .. } if !reason.is_empty() => format!("{status} {reason}"),
+            Outcome::Done { status, .. } => status.to_string(),
+            Outcome::Pending => "Sending…".into(),
+            Outcome::Failed(_) => "Failed".into(),
+            Outcome::Cancelled => "Cancelled".into(),
+        };
+        ui.add(Label::new(RichText::new(name).font(font::label()).color(p.text)).truncate());
+        ui.label(RichText::new(what).font(font::small()).color(p.text_muted));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if saved {
+                let b = kit::Button::ghost("Go to request").icon(Icon::ChevronRight).small();
+                if ui.add(b).on_hover_text("Open the request this was sent from").clicked() {
+                    act = Some(HistoryAct::Goto(e.request_id));
+                }
+            }
+            let b = kit::Button::ghost("Open copy").icon(Icon::Plus).small();
+            if ui.add(b).on_hover_text("Open the request as it was sent, in a new tab").clicked() {
+                act = Some(HistoryAct::Open(e.seq));
+            }
+            if let Ok(cmd) = &e.curl {
+                let b = kit::Button::secondary("Copy cURL").icon(Icon::Copy).small();
+                if ui.add(b).clicked() {
+                    act = Some(HistoryAct::Copy(cmd.clone()));
+                }
+            }
+        });
+    });
+    if let Outcome::Failed(msg) = &e.outcome {
+        ui.add(Label::new(RichText::new(msg).font(font::small()).color(p.danger)).wrap());
+    }
+    kit::card(p).inner_margin(Margin::same(space::MD as i8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let (text, color) = match &e.curl {
+            Ok(cmd) => (cmd.as_str(), p.text),
+            Err(err) => (err.as_str(), p.text_muted),
+        };
+        ui.add(Label::new(RichText::new(text).font(font::mono_small()).color(color)).selectable(true).wrap());
+    });
+    act
 }
 
 // ---------------------------------------------------------------------- widgets
@@ -3577,6 +3918,45 @@ mod tests {
         app.apply(Action::CopyCurl(id));
         assert_eq!(app.clipboard, None);
         assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("Can't copy as cURL: Enter a URL"));
+    }
+
+    #[test]
+    fn sends_are_recorded_in_history() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = test_app();
+        frame(&ctx, &mut app, vec![]);
+        let id = app.store.selected.unwrap();
+        // Nothing listens on port 1: fails fast without the network.
+        app.store.find_request_mut(id).unwrap().url = "http://127.0.0.1:1/x".into();
+        app.send(&ctx, id);
+        assert_eq!(app.history.entries[0].outcome, Outcome::Pending);
+        let start = Instant::now();
+        while app.inflight.contains_key(&id) && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+            app.poll_inflight();
+        }
+        let e = &app.history.entries[0];
+        assert!(matches!(e.outcome, Outcome::Failed(_)), "{:?}", e.outcome);
+        assert!(e.curl.as_ref().unwrap().contains("http://127.0.0.1:1/x"));
+        let seq = e.seq;
+        // ⌘Y opens the panel; expanding the entry and reopening it makes a draft.
+        let key = egui::Event::Key {
+            key: Key::Y,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        frame(&ctx, &mut app, vec![key]);
+        assert!(app.history_open);
+        app.history_sel = Some(seq);
+        frame(&ctx, &mut app, vec![]);
+        app.apply(Action::OpenFromHistory(seq));
+        let draft = app.store.selected.unwrap();
+        assert_ne!(draft, id);
+        assert!(app.store.is_draft(draft));
+        assert_eq!(app.store.find_request(draft).unwrap().url, "http://127.0.0.1:1/x");
     }
 
     #[test]

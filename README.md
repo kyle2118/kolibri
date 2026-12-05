@@ -26,6 +26,10 @@ exactly as you typed it (`{{token}}` goes out as the literal text `{{token}}`).
     response is shown, Ctrl/Cmd+Shift+F searches requests instead.
   - Fold JSON objects and arrays with the arrows in the gutter, or Collapse all / Expand all.
   - Save the body to a file, byte for byte as received.
+- **History** (bar at the bottom, or Ctrl/Cmd+Y): every request sent this session, newest
+  first, with status, time, size and age. Filter by method, URL or status. Click an entry
+  to see its cURL command, copy it, open the request as it was sent in a new tab, or go to
+  the original request. History is kept in memory only and clears when Kolibri quits.
 - **Load test**: send the current request N times, or for N seconds, with C parallel
   workers. Shows requests/sec, min/avg/p50/p90/p95/p99/max latency, status code counts and errors.
 
@@ -71,6 +75,7 @@ rustls with the OS certificate store).
 - `src/http.rs` building and sending requests, JSON beautify
 - `src/loadtest.rs` load test workers and stats
 - `src/highlight.rs` small JSON syntax highlighter
+- `src/history.rs` send history (session only)
 - `src/qa.rs` visual QA tour (development only, see below)
 - `assets/` app icon: `new-logo.png` (transparent bird artwork). Generated from it by
   `scripts/make-icons.py`: `kolibri.icns` (macOS bundle: the bird on a light rounded square),

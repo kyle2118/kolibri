@@ -71,6 +71,7 @@ Sidebar order matters for shortcuts: the sidebar is drawn before the main area, 
   - Find (`find`, `reveal_line`).
   - Splitting LayoutJob sections to restyle ranges (`overlay`).
   - Save-as file names (`file_name`).
+- **History (`src/history.rs`).** `App::send` records a snapshot of the request and its `to_curl` command; `poll_inflight` sets the outcome, and marks sends no longer in flight as cancelled. It is session-only (not saved) and capped at 200 entries. The bottom bar/panel is drawn by `App::history_panel` before the sidebar, so it spans the full window width.
 - **Design system.**
   - `src/theme.rs` is the only place for colors, fonts, spacing, sizes and radii. Screens use semantic names (`p.text_muted`, `space::MD`, `size::CONTROL`, `font::body()`).
   - `src/kit.rs` has the reusable widgets and all icons. Icons are vector paths in `paint_icon` on a 16×16 grid; add new ones to the `Icon` enum there.

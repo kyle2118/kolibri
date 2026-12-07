@@ -939,6 +939,45 @@ pub fn spinner(ui: &mut Ui, size: f32) -> Response {
     ui.add(egui::Spinner::new().size(size).color(p.accent))
 }
 
+/// Loading indicator: the Kolibri hummingbird (`bird`, a texture of the
+/// logo) darting back and forth over a short track, hovering with quick small
+/// bobs, turning around at each end and leaving a fading trail of dots.
+/// Keeps repainting while shown.
+pub fn flying_bird(ui: &mut Ui, bird: egui::TextureId, width: f32) -> Response {
+    const BIRD: f32 = 30.0;
+    /// Seconds for one trip there and back.
+    const PERIOD: f64 = 2.6;
+    let p = theme::palette(ui);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, BIRD + 14.0), Sense::hover());
+    let t = ui.input(|i| i.time);
+    let half = (rect.width() - BIRD) / 2.0;
+    // Where the bird is at time `t`: sine sweep (slows to hover at the ends),
+    // a gentle wave in height, and fast wing-beat bobbing.
+    let at = |t: f64| {
+        let phase = t / PERIOD * std::f64::consts::TAU;
+        let x = rect.center().x + half * phase.sin() as f32;
+        let y = rect.center().y + 4.0 * (phase * 2.0).sin() as f32 + 1.6 * (t * 40.0).sin() as f32;
+        (pos2(x, y), phase.cos() >= 0.0)
+    };
+    let painter = ui.painter_at(rect.expand(2.0));
+    for k in (1..=12).rev() {
+        let (q, _) = at(t - k as f64 * 0.045);
+        let fade = 1.0 - k as f32 / 13.0;
+        // Trail comes off the bird's tail, a little below its center.
+        painter.circle_filled(q + vec2(0.0, 5.0), 1.0 + 1.6 * fade, p.accent.gamma_multiply(0.55 * fade));
+    }
+    let (q, right) = at(t);
+    // The artwork faces right; mirror it when flying left.
+    let uv = if right {
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+    } else {
+        Rect::from_min_max(pos2(1.0, 0.0), pos2(0.0, 1.0))
+    };
+    painter.image(bird, Rect::from_center_size(q, vec2(BIRD, BIRD)), uv, Color32::WHITE);
+    ui.ctx().request_repaint();
+    resp
+}
+
 /// Thin progress bar with rounded ends.
 pub fn progress(ui: &mut Ui, fraction: f32, color: Color32) {
     let p = theme::palette(ui);

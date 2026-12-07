@@ -1776,6 +1776,7 @@ impl App {
                     &mut self.find,
                     &mut self.toast,
                     &req.url,
+                    self.logo.as_ref().map(|t| t.id()),
                 );
             });
 
@@ -3427,6 +3428,7 @@ fn response_area(
     find: &mut Find,
     toast: &mut Option<(String, Instant)>,
     url: &str,
+    bird: Option<egui::TextureId>,
 ) {
     let p = theme::palette(ui);
     let view = responses.get_mut(&id);
@@ -3474,7 +3476,14 @@ fn response_area(
     if let Some((started, _)) = inflight.get(&id) {
         ui.add_space((ui.available_height() * 0.25).min(60.0));
         ui.vertical_centered(|ui| {
-            kit::spinner(ui, 22.0);
+            match bird {
+                Some(bird) => {
+                    kit::flying_bird(ui, bird, ui.available_width().min(280.0));
+                }
+                None => {
+                    kit::spinner(ui, 22.0);
+                }
+            }
             ui.add_space(space::SM);
             ui.label(
                 RichText::new("Sending request…")

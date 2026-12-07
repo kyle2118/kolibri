@@ -235,6 +235,10 @@ pub mod font {
     pub fn metric() -> FontId {
         FontId::new(20.0, semibold_family())
     }
+    /// The big response status code.
+    pub fn status_hero() -> FontId {
+        FontId::new(34.0, semibold_family())
+    }
     pub fn mono() -> FontId {
         FontId::monospace(12.5)
     }

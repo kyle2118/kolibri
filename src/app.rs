@@ -3432,7 +3432,8 @@ fn response_area(
     let view = responses.get_mut(&id);
     let ok = view.as_ref().and_then(|v| v.result.as_ref().ok());
     ui.horizontal(|ui| {
-        ui.set_height(size::CONTROL);
+        // Tall enough for the big status number, so the row doesn't jump when it appears.
+        ui.set_height(40.0);
         if ui.available_width() > 560.0 {
             ui.label(RichText::new("Response").font(font::label()).color(p.text));
             ui.add_space(space::XS);
@@ -3455,19 +3456,10 @@ fn response_area(
             if let Some(r) = ok {
                 let room = ui.available_width();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if room > 250.0 {
-                        kit::meta(ui, "Size", &fmt_size(r.size as u64));
-                        ui.add_space(space::SM);
-                        kit::meta(ui, "Time", &fmt_dur(r.elapsed));
-                        ui.add_space(space::SM);
-                    }
-                    let text = if r.reason.is_empty() {
-                        r.status.to_string()
-                    } else {
-                        format!("{} {}", r.status, r.reason)
-                    };
-                    kit::status_badge(ui, &text, p.status(r.status));
+                    let details = format!("{} · {}", fmt_dur(r.elapsed), fmt_size(r.size as u64));
+                    let details = (room > 220.0).then_some(details.as_str());
+                    kit::status_hero(ui, r.status, &r.reason, details)
+                        .on_hover_text(format!("Status {}. Time {}, size {}.", r.status, fmt_dur(r.elapsed), fmt_size(r.size as u64)));
                 });
             }
         }

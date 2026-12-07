@@ -813,46 +813,34 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
     resp
 }
 
-/// Status pill: colored dot + text.
-pub fn status_badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
+/// The response status as a big number in its color, with the reason
+/// phrase beside it and, when given, details ("12 ms · 2.1 KB") below that.
+/// Use in a right-to-left layout or anywhere it fits.
+pub fn status_hero(ui: &mut Ui, code: u16, reason: &str, details: Option<&str>) -> Response {
     let p = theme::palette(ui);
-    let g = galley(ui, text, font::small_medium(), color);
-    let size = vec2(g.size().x + 26.0, 22.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(11),
-        p.tint(color),
-        Stroke::new(1.0, p.tint_border(color)),
-        StrokeKind::Inside,
-    );
-    ui.painter()
-        .circle_filled(pos2(rect.left() + 11.0, rect.center().y), 3.0, color);
-    ui.painter().galley(
-        pos2(rect.left() + 19.0, rect.center().y - g.size().y / 2.0),
-        g,
-        color,
-    );
-    resp
-}
-
-/// Muted "label value" metadata pair, e.g. "Time 120 ms".
-pub fn meta(ui: &mut Ui, label: &str, value: &str) -> Response {
-    let p = theme::palette(ui);
-    let l = galley(ui, label, font::small(), p.text_faint);
-    let v = galley(ui, value, font::small_medium(), p.text_muted);
-    let gap = 5.0;
-    let size = vec2(l.size().x + gap + v.size().x, l.size().y.max(v.size().y));
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let color = p.status(code);
+    let num = galley(ui, code.to_string(), font::status_hero(), color);
+    let why = galley(ui, reason, font::label(), color);
+    let info = details.map(|d| galley(ui, d, font::small(), p.text_muted));
+    let gap = 10.0;
+    let side_w = why.size().x.max(info.as_ref().map_or(0.0, |g| g.size().x));
+    let h = num.size().y.max(40.0);
+    let w = num.size().x + if side_w > 0.0 { gap + side_w } else { 0.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let painter = ui.painter();
     let cy = rect.center().y;
-    let lw = l.size().x;
-    ui.painter()
-        .galley(pos2(rect.left(), cy - l.size().y / 2.0), l, p.text_faint);
-    ui.painter().galley(
-        pos2(rect.left() + lw + gap, cy - v.size().y / 2.0),
-        v,
-        p.text_muted,
-    );
+    // Inter's digits sit a little high in their line box; nudge them down.
+    painter.galley(pos2(rect.left(), cy - num.size().y / 2.0 + 1.0), num.clone(), color);
+    let x = rect.left() + num.size().x + gap;
+    match info {
+        Some(info) => {
+            let total = why.size().y + 1.0 + info.size().y;
+            let top = cy - total / 2.0;
+            painter.galley(pos2(x, top), why.clone(), color);
+            painter.galley(pos2(x, top + why.size().y + 1.0), info, p.text_muted);
+        }
+        None => painter.galley(pos2(x, cy - why.size().y / 2.0), why, color),
+    }
     resp
 }
 

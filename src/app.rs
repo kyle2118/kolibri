@@ -1706,14 +1706,22 @@ impl App {
                 send_now = true;
             }
 
+            // The action button glows in the accent color: softly at rest,
+            // brighter on hover, and breathing while the request is in flight.
+            let glow_slot = ui.painter().add(egui::Shape::Noop);
             if busy {
                 let b = kit::Button::secondary("Cancel")
                     .icon(Icon::Stop)
                     .height(h)
                     .min_width(ui.available_width().max(send_w));
-                if ui.add(b).clicked() {
+                let r = ui.add(b);
+                if r.clicked() {
                     cancel_send = true;
                 }
+                let t = ui.input(|i| i.time);
+                let breath = 0.5 + 0.5 * (t * std::f64::consts::TAU / 1.4).sin() as f32;
+                kit::glow(ui, glow_slot, r.rect, p.accent, 0.15 + 0.6 * breath);
+                ui.ctx().request_repaint();
             } else {
                 let hint = shortcut("↵");
                 let b = kit::Button::primary("Send")
@@ -1721,13 +1729,13 @@ impl App {
                     .shortcut(&hint)
                     .height(h)
                     .min_width(ui.available_width().max(send_w));
-                if ui
-                    .add(b)
-                    .on_hover_text(format!("Send request ({hint})"))
-                    .clicked()
-                {
+                let r = ui.add(b).on_hover_text(format!("Send request ({hint})"));
+                if r.clicked() {
                     send_now = true;
                 }
+                let lit = ui.ctx().animate_bool(r.id.with("glow"), r.hovered());
+                let strength = if r.is_pointer_button_down_on() { 0.1 } else { 0.25 + 0.6 * lit };
+                kit::glow(ui, glow_slot, r.rect, p.accent, strength);
             }
         });
         if let Some(e) = &self.curl_err {

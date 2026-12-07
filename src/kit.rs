@@ -939,6 +939,33 @@ pub fn spinner(ui: &mut Ui, size: f32) -> Response {
     ui.add(egui::Spinner::new().size(size).color(p.accent))
 }
 
+/// Soft colored glow behind a button: `slot` is a shape reserved (with
+/// `ui.painter().add(Shape::Noop)`) before the button was added, so the glow
+/// is drawn underneath it. `strength` 0..1 sets how bright and wide it is.
+pub fn glow(ui: &Ui, slot: egui::layers::ShapeIdx, rect: Rect, color: Color32, strength: f32) {
+    // Stacked rounded rects, each a little larger and fainter: a smooth halo.
+    // (egui's blurred shadow leaves a seam when the blur is wider than half
+    // the button's height.)
+    const LAYERS: usize = 12;
+    let p = theme::palette(ui);
+    let s = strength.clamp(0.0, 1.0);
+    let total = if p.dark { 0.45 + 0.45 * s } else { 0.30 + 0.35 * s };
+    let reach = 8.0 + 14.0 * s;
+    let base = rect.translate(vec2(0.0, 2.0));
+    let shapes = (1..=LAYERS)
+        .map(|i| {
+            let f = i as f32 / LAYERS as f32;
+            let r = base.expand(reach * f);
+            egui::Shape::rect_filled(
+                r,
+                CornerRadius::same(radius::MD + (reach * f) as u8),
+                color.gamma_multiply(total * 0.32 * (1.0 - f).powf(1.4)),
+            )
+        })
+        .collect();
+    ui.painter().set(slot, egui::Shape::Vec(shapes));
+}
+
 /// Loading indicator: the Kolibri hummingbird (`bird`, a texture of the
 /// logo) darting back and forth over a short track, hovering with quick small
 /// bobs, turning around at each end and leaving a fading trail of dots.

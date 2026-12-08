@@ -110,6 +110,24 @@ impl History {
         self.entries.retain(|e| e.outcome == Outcome::Pending);
     }
 
+    /// Response times and status codes of the last `n` completed sends of
+    /// request `id`, oldest first.
+    pub fn times(&self, id: u64, n: usize) -> Vec<(Duration, u16)> {
+        let mut out: Vec<_> = self
+            .entries
+            .iter()
+            .rev()
+            .filter(|e| e.request_id == id)
+            .filter_map(|e| match &e.outcome {
+                Outcome::Done { elapsed, status, .. } => Some((*elapsed, *status)),
+                _ => None,
+            })
+            .take(n)
+            .collect();
+        out.reverse();
+        out
+    }
+
     pub fn get(&self, seq: u64) -> Option<&Entry> {
         self.entries.iter().find(|e| e.seq == seq)
     }
@@ -183,6 +201,24 @@ mod tests {
         assert!(e.matches("404"));
         assert!(e.matches(""));
         assert!(!e.matches("orders"));
+    }
+
+    #[test]
+    fn times_are_per_request_and_oldest_first() {
+        let mut h = History::default();
+        let done = |ms| Outcome::Done { status: 200, reason: String::new(), elapsed: Duration::from_millis(ms), size: 0 };
+        for ms in [10, 20, 30] {
+            h.start(&req(1, Method::GET, "a.test"));
+            h.finish(1, done(ms));
+            h.start(&req(2, Method::GET, "b.test"));
+            h.finish(2, done(ms + 100));
+        }
+        h.start(&req(1, Method::GET, "a.test"));
+        h.finish(1, Outcome::Failed("x".into()));
+        let ms = |v: Vec<(Duration, u16)>| v.iter().map(|t| t.0.as_millis()).collect::<Vec<_>>();
+        assert_eq!(ms(h.times(1, 20)), [10, 20, 30]);
+        assert_eq!(ms(h.times(1, 2)), [20, 30]);
+        assert_eq!(ms(h.times(2, 20)), [110, 120, 130]);
     }
 
     #[test]

@@ -21,7 +21,8 @@ exactly as you typed it (`{{token}}` goes out as the literal text `{{token}}`).
 - **Copy as cURL**: right-click a request, click the terminal icon above Send, or press
   Ctrl/Cmd+Shift+C. The command matches what Send sends (enabled headers only, final URL).
 - **Beautify** formats a JSON body (Ctrl/Cmd+B) with 4-space indents; Tab in the body editor inserts 4 spaces too. Key order and numbers are preserved exactly.
-- **Response**: a big color-coded status code with time and size; while a request is sending,
+- **Response**: a big color-coded status code with time and size, and a sparkline of the
+  request's last 20 response times (hover for each send and min/avg/max); while a request is sending,
   the Kolibri hummingbird darts back and forth. Then: highlighted body (JSON pretty-printed), headers, Copy.
   - Find in the body (Ctrl/Cmd+F; Enter / Shift+Enter for next / previous match). When a
     response is shown, Ctrl/Cmd+Shift+F searches requests instead.

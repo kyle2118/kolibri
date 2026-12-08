@@ -939,6 +939,69 @@ pub fn spinner(ui: &mut Ui, size: f32) -> Response {
     ui.add(egui::Spinner::new().size(size).color(p.accent))
 }
 
+/// Tiny line chart of recent response times (`ms`, oldest first, at least
+/// two). Each point is colored by its status; the newest is a larger dot.
+/// Hovering highlights the nearest point and shows its time.
+pub fn sparkline(ui: &mut Ui, points: &[(f32, Color32)], size: Vec2) -> Response {
+    let p = theme::palette(ui);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    if points.len() < 2 {
+        return resp;
+    }
+    let (lo, hi) = points
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), (v, _)| (lo.min(*v), hi.max(*v)));
+    let inner = rect.shrink2(vec2(4.0, 5.0));
+    let n = points.len() - 1;
+    let pos = |i: usize, v: f32| {
+        let x = inner.left() + inner.width() * i as f32 / n as f32;
+        let t = if hi > lo { (v - lo) / (hi - lo) } else { 0.5 };
+        pos2(x, inner.bottom() - inner.height() * t)
+    };
+    let pts: Vec<Pos2> = points.iter().enumerate().map(|(i, (v, _))| pos(i, *v)).collect();
+    let painter = ui.painter();
+    // Soft area under the line.
+    let mut mesh = egui::Mesh::default();
+    let fill = p.text_muted.gamma_multiply(0.12);
+    for (i, q) in pts.iter().enumerate() {
+        mesh.colored_vertex(*q, fill);
+        mesh.colored_vertex(pos2(q.x, rect.bottom()), Color32::TRANSPARENT);
+        if i > 0 {
+            let k = (i * 2) as u32;
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k - 1, k, k + 1);
+        }
+    }
+    painter.add(mesh);
+    painter.add(Shape::line(pts.clone(), Stroke::new(1.4, p.text_faint)));
+    for (q, (_, c)) in pts.iter().zip(points).take(n) {
+        painter.circle_filled(*q, 1.6, *c);
+    }
+    painter.circle_filled(pts[n], 3.2, points[n].1);
+
+    let hovered = resp
+        .hover_pos()
+        .map(|h| ((h.x - inner.left()) / inner.width() * n as f32).round().clamp(0.0, n as f32) as usize);
+    if let Some(i) = hovered {
+        painter.circle_stroke(pts[i], 4.5, Stroke::new(1.5, points[i].1));
+    }
+    let avg = points.iter().map(|t| t.0).sum::<f32>() / points.len() as f32;
+    let ms = |v: f32| if v < 10.0 { format!("{v:.2} ms") } else if v < 10_000.0 { format!("{v:.0} ms") } else { format!("{:.1} s", v / 1000.0) };
+    let summary = format!("Last {} sends: min {}, avg {}, max {}", points.len(), ms(lo), ms(avg), ms(hi));
+    resp.on_hover_ui(|ui| {
+        if let Some(i) = hovered {
+            let ago = n - i;
+            let which = match ago {
+                0 => "Latest".to_owned(),
+                1 => "1 send before".to_owned(),
+                k => format!("{k} sends before"),
+            };
+            ui.label(egui::RichText::new(format!("{which}: {}", ms(points[i].0))).font(font::label()));
+        }
+        ui.label(egui::RichText::new(&summary).font(font::small()).color(p.text_muted));
+    })
+}
+
 /// Soft colored glow behind a button: `slot` is a shape reserved (with
 /// `ui.painter().add(Shape::Noop)`) before the button was added, so the glow
 /// is drawn underneath it. `strength` 0..1 sets how bright and wide it is.

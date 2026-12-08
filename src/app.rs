@@ -1757,6 +1757,7 @@ impl App {
         let avail_h = ui.available_height();
         let mut start_load = false;
         let mut stop_load = false;
+        let times = self.history.times(id, 20);
         egui::Panel::bottom("response_panel")
             .resizable(true)
             .default_size(avail_h * 0.55)
@@ -1785,6 +1786,7 @@ impl App {
                     &mut self.toast,
                     &req.url,
                     self.logo.as_ref().map(|t| t.id()),
+                    &times,
                 );
             });
 
@@ -3437,6 +3439,8 @@ fn response_area(
     toast: &mut Option<(String, Instant)>,
     url: &str,
     bird: Option<egui::TextureId>,
+    // This request's recent response times and statuses, oldest first.
+    times: &[(Duration, u16)],
 ) {
     let p = theme::palette(ui);
     let view = responses.get_mut(&id);
@@ -3470,6 +3474,15 @@ fn response_area(
                     let details = (room > 220.0).then_some(details.as_str());
                     kit::status_hero(ui, r.status, &r.reason, details)
                         .on_hover_text(format!("Status {}. Time {}, size {}.", r.status, fmt_dur(r.elapsed), fmt_size(r.size as u64)));
+                    // Trend of this request's recent response times.
+                    if times.len() >= 2 && room > 380.0 {
+                        ui.add_space(space::MD);
+                        let pts: Vec<(f32, Color32)> = times
+                            .iter()
+                            .map(|(d, code)| (d.as_secs_f32() * 1000.0, p.status(*code)))
+                            .collect();
+                        kit::sparkline(ui, &pts, vec2(96.0, 30.0));
+                    }
                 });
             }
         }

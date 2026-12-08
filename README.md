@@ -32,6 +32,8 @@ exactly as you typed it (`{{token}}` goes out as the literal text `{{token}}`).
   first, with status, time, size and age. Filter by method, URL or status. Click an entry
   to see its cURL command, copy it, open the request as it was sent in a new tab, or go to
   the original request. History is kept in memory only and clears when Kolibri quits.
+- **Themes** (sliders button above Send): pick one of 9 themes, each with a light and a
+  dark version.
 - **Load test**: send the current request N times, or for N seconds, with C parallel
   workers. Shows requests/sec, min/avg/p50/p90/p95/p99/max latency, status code counts and errors.
 
@@ -92,6 +94,8 @@ Colors, fonts and sizes live only in `src/theme.rs`; screens use semantic names
 (`bg_surface`, `text_muted`, `accent`, `space::MD`, `size::CONTROL`, ...) and the
 components in `src/kit.rs`. Kolibri starts in dark mode; the sun/moon button above
 Send switches themes, and the choice is saved with your folders and requests.
+Themes (`theme::SCHEMES`) are a background, text and accent color per mode; the
+rest of the palette is derived from them, and status/method colors stay the same.
 
 ## Visual QA
 

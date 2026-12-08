@@ -76,6 +76,7 @@ Sidebar order matters for shortcuts: the sidebar is drawn before the main area, 
   - `src/theme.rs` is the only place for colors, fonts, spacing, sizes and radii. Screens use semantic names (`p.text_muted`, `space::MD`, `size::CONTROL`, `font::body()`).
   - `src/kit.rs` has the reusable widgets and all icons. Icons are vector paths in `paint_icon` on a 16×16 grid; add new ones to the `Icon` enum there.
   - `src/highlight.rs` builds the JSON-highlighted `LayoutJob`.
+  - Themes: `theme::SCHEMES` lists (background, text, accent) for light and dark; `derive` builds full palettes from them. The active scheme is a global (`theme::scheme()`), so `palette_for` stays `&'static`; `set_scheme` rebuilds the egui styles. It is saved by name in `Store.color_scheme`.
 
 ## egui notes
 

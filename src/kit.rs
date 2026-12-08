@@ -54,6 +54,8 @@ pub enum Icon {
     Return,
     Moon,
     Sun,
+    /// Three sliders (themes menu).
+    Sliders,
 }
 
 pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -298,6 +300,13 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
                     (8.0 + 4.6 * dx, 8.0 + 4.6 * dy),
                     (8.0 + 6.2 * dx, 8.0 + 6.2 * dy),
                 ]);
+            }
+        }
+        Icon::Sliders => {
+            for (y, knob) in [(4.0, 10.5), (8.0, 5.5), (12.0, 9.0)] {
+                line(&[(2.0, y), (knob - 1.9, y)]);
+                line(&[(knob + 1.9, y), (14.0, y)]);
+                p.circle_stroke(pt(knob, y), 1.9 * s, st);
             }
         }
         Icon::Stop => {
@@ -1099,6 +1108,67 @@ pub fn theme_toggle(ui: &mut Ui, dark: &mut bool) -> Response {
 }
 
 // ---------------------------------------------------------------- menus
+
+/// Themes button (sliders icon) with a menu of the color schemes. Returns the
+/// index (into `theme::SCHEMES`) of the one picked. The menu stays open while
+/// choosing, so themes can be compared.
+pub fn theme_menu(ui: &mut Ui) -> Option<usize> {
+    let btn = icon_button_sized(ui, Icon::Sliders, "Themes", size::CONTROL);
+    let mut out = None;
+    egui::Popup::menu(&btn)
+        .width(250.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let p = theme::palette(ui);
+            ui.spacing_mut().menu_width = 250.0;
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add_space(space::XS);
+            ui.horizontal(|ui| {
+                ui.add_space(space::SM);
+                ui.label(egui::RichText::new("Themes").font(font::small()).color(p.text_faint));
+            });
+            let current = theme::scheme();
+            for (i, (name, light, dark)) in theme::SCHEMES.iter().enumerate() {
+                if scheme_row(ui, name, if p.dark { dark } else { light }, i == current).clicked() {
+                    out = Some(i);
+                }
+            }
+        });
+    out
+}
+
+/// Menu row for a theme: its background, text and accent colors as
+/// dots, the name, and a check mark when it is the active one.
+fn scheme_row(ui: &mut Ui, name: &str, colors: &[u32; 3], active: bool) -> Response {
+    let p = theme::palette(ui);
+    let (rect, resp) = ui.allocate_exact_size(vec2(250.0, size::CONTROL), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, active, name));
+    if resp.hovered() || active {
+        let fill = if active { p.bg_active } else { p.bg_hover };
+        ui.painter().rect_filled(rect, CornerRadius::same(radius::MD), fill);
+    }
+    let c = |hex: u32| Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+    let mut x = rect.left() + space::SM + 6.0;
+    for hex in colors {
+        ui.painter().circle(pos2(x, rect.center().y), 6.0, c(*hex), Stroke::new(1.0, p.border_strong));
+        x += 10.0;
+    }
+    ui.painter().text(
+        pos2(x + space::SM, rect.center().y),
+        Align2::LEFT_CENTER,
+        name,
+        font::body(),
+        if active { p.text } else { mix(p.text, p.text_muted, 0.4) },
+    );
+    if active {
+        let r = Rect::from_center_size(
+            pos2(rect.right() - space::SM - size::ICON / 2.0, rect.center().y),
+            Vec2::splat(size::ICON),
+        );
+        paint_icon(ui.painter(), r, Icon::Check, p.accent);
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
 
 /// Full-width menu row with an icon. Use inside context menus and popups.
 pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, danger: bool) -> Response {

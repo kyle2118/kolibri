@@ -181,6 +181,8 @@ pub struct Store {
     pub selected: Option<u64>,
     /// Light theme instead of the default dark one.
     pub light_mode: bool,
+    /// Name of the color scheme (`theme::SCHEMES`); empty for the default.
+    pub color_scheme: String,
     pub folders: Vec<Folder>,
     /// Requests not saved in any folder yet. They live only in their tab.
     pub drafts: Vec<Request>,

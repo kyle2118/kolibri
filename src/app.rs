@@ -116,6 +116,7 @@ struct BodyView {
 struct BodyLayout {
     width: f32,
     dark: bool,
+    scheme: usize,
     fold_gen: u64,
     query: String,
     current: Option<usize>,
@@ -340,6 +341,7 @@ impl App {
         theme::install(&cc.egui_ctx);
         let path = model::data_path();
         let (store, notice) = model::load(&path);
+        theme::set_scheme(&cc.egui_ctx, theme::scheme_index(&store.color_scheme));
         cc.egui_ctx.set_theme(if store.light_mode {
             egui::Theme::Light
         } else {
@@ -469,6 +471,14 @@ impl App {
         } else {
             egui::Theme::Light
         });
+        self.touch();
+    }
+
+    /// Switch to theme `i` (index into `theme::SCHEMES`) and remember it.
+    fn set_scheme(&mut self, ctx: &egui::Context, i: usize) {
+        theme::set_scheme(ctx, i);
+        self.store.color_scheme =
+            if i == 0 { String::new() } else { theme::SCHEMES[i].0.to_owned() };
         self.touch();
     }
 
@@ -1415,6 +1425,7 @@ impl App {
         };
         let mut dark = !self.store.light_mode;
         let mut theme_changed = false;
+        let mut scheme = None;
         let mut header_action = None;
         let focus_name = std::mem::take(&mut self.focus_draft_name);
         let req = self.store.find_request_mut(id).unwrap();
@@ -1423,6 +1434,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_height(size::CONTROL);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                scheme = kit::theme_menu(ui);
                 let toggle = kit::theme_toggle(ui, &mut dark);
                 theme_changed = toggle.changed();
                 let tip = format!("Copy as cURL ({})", shortcut("⇧C"));
@@ -1930,6 +1942,9 @@ impl App {
         if theme_changed {
             self.set_dark(&ctx, dark);
         }
+        if let Some(i) = scheme {
+            self.set_scheme(&ctx, i);
+        }
         if changed {
             self.touch();
         }
@@ -1974,18 +1989,23 @@ impl App {
         let mut action = None;
         // Same header position as on the request screen.
         let mut dark = !self.store.light_mode;
+        let mut scheme = None;
         let toggled = ui
             .horizontal(|ui| {
                 ui.set_height(size::CONTROL);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    scheme = kit::theme_menu(ui);
                     kit::theme_toggle(ui, &mut dark).changed()
                 })
                 .inner
             })
             .inner;
+        let ctx = ui.ctx().clone();
         if toggled {
-            let ctx = ui.ctx().clone();
             self.set_dark(&ctx, dark);
+        }
+        if let Some(i) = scheme {
+            self.set_scheme(&ctx, i);
         }
         ui.add_space((ui.available_height() * 0.28).max(space::XL));
         let (title, body) = if first_folder.is_some() {
@@ -3321,6 +3341,7 @@ fn body_view(
     let fresh = layout.as_ref().is_some_and(|l| {
         (l.width - width).abs() < 0.5
             && l.dark == dark
+            && l.scheme == theme::scheme()
             && l.fold_gen == *fold_gen
             && l.query == find.query
             && l.current == current
@@ -3354,6 +3375,7 @@ fn body_view(
         *layout = Some(BodyLayout {
             width,
             dark,
+            scheme: theme::scheme(),
             fold_gen: *fold_gen,
             query: find.query.clone(),
             current,

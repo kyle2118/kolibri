@@ -104,11 +104,77 @@ pub fn palette(ui: &egui::Ui) -> &'static Palette {
     palette_for(ui.visuals().dark_mode)
 }
 
+/// Color schemes the user can pick: name, then (background, text, accent)
+/// for light and for dark mode. Index 0 is the built-in `LIGHT` / `DARK`.
+pub const SCHEMES: [(&str, [u32; 3], [u32; 3]); 9] = [
+    ("Kolibri", [0xFFFFFF, 0x1C1D21, 0x5259E6], [0x16171A, 0xE6E6E9, 0x6B74F0]),
+    ("Burnt Studio", [0xF2EBDD, 0x252521, 0xD65A35], [0x252521, 0xF2EBDD, 0xE87550]),
+    ("Electric Moss", [0xE8EBDD, 0x263329, 0x718F2F], [0x17231D, 0xE8EBDD, 0xB4D95A]),
+    ("Aubergine", [0xF0EAF0, 0x302532, 0xB65D78], [0x211925, 0xF0EAF0, 0xE18BA5]),
+    ("Arctic Signal", [0xE7EFF0, 0x26373D, 0x168E82], [0x151F25, 0xE7EFF0, 0x35C9B4]),
+    ("Cobalt & Cream", [0xF5F0E5, 0x25283A, 0x4059C7], [0x171A2B, 0xEAE8F2, 0x8195FF]),
+    ("Acid Graphite", [0xEAE9E1, 0x252722, 0x769B1F], [0x171817, 0xEAE9E1, 0xC1E84A]),
+    ("Terracotta & Ink", [0xF4E7DB, 0x332722, 0xB75B39], [0x201D1C, 0xF4E7DB, 0xE28C65]),
+    ("Midnight Orchid", [0xEEEAF5, 0x30283D, 0x8060C7], [0x1D192A, 0xEEEAF5, 0xB69AFF]),
+];
+
+static SCHEME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Index into `SCHEMES` of the active color scheme.
+pub fn scheme() -> usize {
+    SCHEME.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Index of the scheme called `name` (0, the default, if there is none).
+pub fn scheme_index(name: &str) -> usize {
+    SCHEMES.iter().position(|s| s.0 == name).unwrap_or(0)
+}
+
+/// Switch to scheme `i` and rebuild the egui styles from it.
+pub fn set_scheme(ctx: &egui::Context, i: usize) {
+    SCHEME.store(i.min(SCHEMES.len() - 1), std::sync::atomic::Ordering::Relaxed);
+    ctx.style_mut_of(Theme::Dark, |s| style_for(s, palette_for(true)));
+    ctx.style_mut_of(Theme::Light, |s| style_for(s, palette_for(false)));
+}
+
+/// A full palette derived from a scheme's background, text and accent. Status
+/// and method colors come from the built-in palette of the same mode.
+fn derive(dark: bool, [bg, fg, acc]: [u32; 3]) -> Palette {
+    let (bg, fg, acc) = (rgb(bg), rgb(fg), rgb(acc));
+    let (white, black) = (rgb(0xFFFFFF), rgb(0x000000));
+    let m = |t: f32| mix(bg, fg, t);
+    let lum = |c: Color32| (c.r() as u32 * 299 + c.g() as u32 * 587 + c.b() as u32 * 114) / 1000;
+    Palette {
+        dark,
+        bg_sidebar: if dark { mix(bg, black, 0.22) } else { m(0.04) },
+        bg_app: bg,
+        bg_surface: if dark { m(0.035) } else { mix(bg, white, 0.45) },
+        bg_elevated: if dark { m(0.06) } else { mix(bg, white, 0.7) },
+        bg_hover: m(if dark { 0.07 } else { 0.06 }),
+        bg_active: m(if dark { 0.11 } else { 0.10 }),
+        border: m(if dark { 0.09 } else { 0.12 }),
+        border_strong: m(if dark { 0.16 } else { 0.20 }),
+        text: fg,
+        text_muted: m(0.66),
+        text_faint: m(0.44),
+        accent: acc,
+        accent_hover: if dark { mix(acc, white, 0.14) } else { mix(acc, black, 0.10) },
+        on_accent: if lum(acc) > 150 { rgb(0x0B0B0C) } else { white },
+        ..if dark { DARK } else { LIGHT }
+    }
+}
+
 pub fn palette_for(dark: bool) -> &'static Palette {
-    if dark {
-        &DARK
-    } else {
-        &LIGHT
+    static DERIVED: std::sync::OnceLock<Vec<Palette>> = std::sync::OnceLock::new();
+    match scheme() {
+        0 if dark => &DARK,
+        0 => &LIGHT,
+        i => {
+            let all = DERIVED.get_or_init(|| {
+                SCHEMES.iter().flat_map(|s| [derive(false, s.1), derive(true, s.2)]).collect()
+            });
+            &all[i * 2 + dark as usize]
+        }
     }
 }
 
@@ -429,8 +495,7 @@ fn style_for(style: &mut egui::Style, p: &Palette) {
 /// Install fonts and the dark and light styles. Call once at startup.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
-    ctx.style_mut_of(Theme::Dark, |s| style_for(s, &DARK));
-    ctx.style_mut_of(Theme::Light, |s| style_for(s, &LIGHT));
+    set_scheme(ctx, scheme());
 }
 
 #[cfg(test)]
@@ -444,6 +509,20 @@ mod tests {
         assert_eq!(mix(a, b, 0.0), a);
         assert_eq!(mix(a, b, 1.0), b);
         assert_eq!(mix(a, b, 0.5), Color32::from_rgb(128, 128, 128));
+    }
+
+    #[test]
+    fn schemes_derive_palettes() {
+        let ctx = egui::Context::default();
+        set_scheme(&ctx, scheme_index("Acid Graphite"));
+        let (light, dark) = (palette_for(false), palette_for(true));
+        assert_eq!(light.bg_app, rgb(0xEAE9E1));
+        assert!(!light.dark && dark.dark);
+        assert_eq!(dark.accent, rgb(0xC1E84A));
+        // Lime is too light for white text.
+        assert_eq!(dark.on_accent, rgb(0x0B0B0C));
+        set_scheme(&ctx, scheme_index("no such scheme"));
+        assert_eq!(palette_for(true).bg_app, DARK.bg_app);
     }
 
     #[test]

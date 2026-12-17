@@ -2508,7 +2508,7 @@ impl eframe::App for App {
         qa::raw_input(self, raw);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         if self.dirty {
             self.save_now();
         }

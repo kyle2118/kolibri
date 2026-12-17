@@ -62,7 +62,7 @@ cargo test                   # unit tests
 On macOS, `scripts/bundle-macos.sh` builds `target/release/Kolibri.app` with the app
 icon, which you can drag to `/Applications`.
 
-Built with [egui/eframe](https://github.com/emilk/egui) (OpenGL via glow) and
+Built with [egui/eframe](https://github.com/emilk/egui) (Metal, Vulkan or DirectX via wgpu) and
 [ureq](https://github.com/algesten/ureq) (blocking HTTP on background threads,
 rustls with the OS certificate store).
 

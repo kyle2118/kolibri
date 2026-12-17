@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Kolibri: a fast, minimal desktop HTTP client in Rust (eframe/egui 0.37, immediate mode, OpenGL via glow; ureq 3 for HTTP).
+Kolibri: a fast, minimal desktop HTTP client in Rust (eframe/egui 0.37, immediate mode, wgpu renderer (Metal on macOS: smoother 120 Hz frame pacing than glow/OpenGL); ureq 3 for HTTP).
 Product rules that shape the code:
 - No accounts, cloud, AI or workspaces.
 - **No variables.** Every URL, header, param and body is sent exactly as typed (`{{token}}` goes out literally). The only URL change ever made is percent-encoding bytes that are illegal in a URL (`http::escape_illegal`).
